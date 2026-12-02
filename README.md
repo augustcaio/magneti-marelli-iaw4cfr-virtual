@@ -9,10 +9,10 @@ que não compartilham arquivos com a `main`.
 
 | Branch | Conteúdo | Estado |
 |--------|----------|--------|
-| `dev` | Pacote Python `iaw4cfr` (`src/`), testes e `pyproject.toml` | em desenvolvimento |
-| `feat/pinout` | Mapa das 80 vias do conector da ECU (sinal, direção, tipo) | em desenvolvimento |
-| `feat/sensors` | Modelos dos sensores (NTC ar/água, pressão absoluta, borboleta, rotação/PMS, sonda, velocidade) e conversão AD | planejada |
-| `feat/engine-model` | Modelo simplificado do Rocam 1.0 que gera os sinais dos sensores, com relógio simulado | planejada |
+| `dev` | Pacote Python `iaw4cfr` (`src/`), testes e `pyproject.toml`; reúne as features incorporadas | em desenvolvimento |
+| `feat/pinout` | Mapa das 80 vias do conector da ECU (sinal, direção, tipo) | incorporada na `dev` (#1) |
+| `feat/sensors` | Modelos elétricos dos sensores analógicos (NTC ar/água, pressão absoluta, tabela da borboleta) e conversão AD | incorporada na `dev` (#2) |
+| `feat/engine-model` | Modelo simplificado do Rocam 1.0 com relógio simulado; gera os sinais de rotação/PMS, sonda lambda, detonação e velocidade | em desenvolvimento |
 | `feat/ecu-core` | Laço principal, condicionamento das entradas e estados do motor (desligado, partida, marcha lenta, carga, corte) | planejada |
 | `feat/fuel-ignition` | Tempo de injeção, avanço de ignição e adaptação flex pela sonda lambda | planejada |
 | `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | planejada |
