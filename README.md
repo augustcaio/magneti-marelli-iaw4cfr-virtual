@@ -20,6 +20,11 @@ que não compartilham arquivos com a `main`.
 | `feat/immobilizer` | Emulação lógica do imobilizador (transponder) liberando a partida | incorporada na `dev` (#7) |
 | `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | incorporada na `dev` (#8) |
 | `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | incorporada na `dev` (#9) |
+| `fix/simulator-phase-faults` | Falha simulada vale só na sua fase (cenários de recuperação) | incorporada na `dev` (#10) |
+| `feat/calibration` | Valores de referência do Rocam 1.0 Flex (guia externo, não verificado no carro) e água que passa da termostática com ventoinha atuando | incorporada na `dev` (#11) |
+| `feat/battery` | Tensão da bateria/alternador, leitura pela ECU e DTCs P0562/P0563 | incorporada na `dev` (#12) |
+| `feat/idle-control` | Motor reage ao corretor de marcha lenta; alvo 850 rpm, 940 rpm com A/C | incorporada na `dev` (#13) |
+| `feat/obd-bridge` | ELM327 virtual por TCP para RealDash e apps OBD-II | em desenvolvimento |
 
 Roteiro inicial concluído: as nove features estão na `dev`. Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
