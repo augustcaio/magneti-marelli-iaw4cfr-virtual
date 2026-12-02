@@ -10,6 +10,8 @@ import pytest
 
 from iaw4cfr import diagnostics
 from iaw4cfr.cli import main
+from iaw4cfr.ecu import EngineMode
+from iaw4cfr.immobilizer import ImmoStatus
 from iaw4cfr.obd_bridge import (
     MAX_CLIENTS,
     MAX_LINE,
@@ -41,10 +43,15 @@ def base() -> Snapshot:
 
 def snap(base: Snapshot, *, engine: dict[str, Any] | None = None, **ecu: Any) -> Snapshot:
     lam = ecu.pop("lambda_v", base.lambda_v)
+    lam2 = ecu.pop("lambda2_v", base.lambda2_v)
+    act = ecu.pop("act", None)
+    if act is not None:
+        ecu["actuators"] = dataclasses.replace(base.ecu.actuators, **act)
     return Snapshot(
         dataclasses.replace(base.engine, **(engine or {})),
         dataclasses.replace(base.ecu, **ecu),
         lam,
+        lam2,
     )
 
 
@@ -134,7 +141,7 @@ def test_app_init_sequence_gets_no_question_mark(base: Snapshot) -> None:
         s, text = handle(cmd, s, base, no_clear)
         assert "?" not in text, cmd
     _, text = handle("0100", s, base, no_clear)
-    assert text == "41009C3E9001\r\r>"
+    assert text == "41009E3EB801\r\r>"
 
 
 @pytest.mark.parametrize(("header", "answered"), [("7DF", True), ("7E0", True), ("7E1", False)])
@@ -197,6 +204,14 @@ def test_linefeeds(base: Snapshot) -> None:
         ("0114", {"lambda_v": 0.45, "fuel_trim": 1.0}, "41 14 5A 80"),
         ("0114", {"lambda_v": 0.8, "fuel_trim": 0.9}, "41 14 A0 73"),  # 160; 128 - 12.8
         ("0114", {"lambda_v": 2.0, "fuel_trim": 1.0}, "41 14 FF 80"),
+        ("0107", {"long_term_trim": 1.0, "ethanol_frac": 1.0}, "41 07 80"),  # not from ethanol
+        ("0107", {"long_term_trim": 0.92}, "41 07 76"),  # 128 - 10.24 = 117.76
+        ("0107", {"long_term_trim": 1.25}, "41 07 A0"),  # +25 %: 128 + 32
+        ("0107", {"long_term_trim": 0.75}, "41 07 60"),
+        ("0113", {}, "41 13 03"),  # bank 1 sensors 1 and 2
+        ("0115", {"lambda2_v": 0.675}, "41 15 87 FF"),  # 135; B = FF, no trim uses it
+        ("0115", {"lambda2_v": 0.0}, "41 15 00 FF"),
+        ("0115", {"lambda2_v": 2.0}, "41 15 FF FF"),
         ("0142", {"battery_v": 14.1}, "41 42 37 14"),  # 14100 mV
         ("0142", {"battery_v": 0.0}, "41 42 00 00"),
     ],
@@ -217,6 +232,8 @@ def test_pid_speed(kmh: float, expected: str, base: Snapshot) -> None:
         ("010C", {"rpm": math.inf}, "41 0C FF FF"),
         ("0105", {"coolant_c": -math.inf}, "41 05 00"),
         ("0142", {"battery_v": math.nan}, "NO DATA"),
+        ("0115", {"lambda2_v": math.nan}, "NO DATA"),
+        ("222001", {"ethanol_frac": math.nan}, "NO DATA"),
     ],
 )
 def test_non_finite_values(req: str, fields: dict[str, Any], expected: str, base: Snapshot) -> None:
@@ -228,6 +245,9 @@ def test_real_idle_values_are_sane(base: Snapshot) -> None:
     assert 700 < int.from_bytes(rpm[2:]) / 4 < 1000
     o2 = bytes.fromhex(ask("0114", base)[0])
     assert o2[2] == round(base.lambda_v / 0.005)
+    o2b = bytes.fromhex(ask("0115", base)[0])
+    assert o2b[2] == round(base.lambda2_v / 0.005)
+    assert ask("0107", base) == ["41 07 80"]  # flex window still open: LTFT not learned
 
 
 def decode_bitmap(line: str, base_pid: int) -> set[int]:
@@ -238,16 +258,19 @@ def decode_bitmap(line: str, base_pid: int) -> set[int]:
 
 
 def test_bitmaps_match_implemented_pids(base: Snapshot) -> None:
-    assert ask("0100", base) == ["41 00 9C 3E 90 01"]  # hand-computed for the set below
+    assert ask("0100", base) == ["41 00 9E 3E B8 01"]  # hand-computed for the set below
     assert ask("0120", base) == ["41 20 00 00 00 01"]
     assert ask("0140", base) == ["41 40 40 00 00 00"]
     advertised = set().union(*(decode_bitmap(ask(f"01{b:02X}", base)[0], b) for b in (0, 32, 64)))
     assert advertised == set(PIDS) | {0x20, 0x40}
-    assert set(PIDS) == {0x01, 0x04, 0x05, 0x06, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x14, 0x42}
+    assert set(PIDS) == {
+        *(0x01, 0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F),
+        *(0x11, 0x13, 0x14, 0x15, 0x42),
+    }
     assert ask("0160", base) == ["NO DATA"]  # not advertised in 0140
 
 
-@pytest.mark.parametrize("req", ["0107", "0110", "0143", "0902", "0200", "22F190", "0A", "010C0D"])
+@pytest.mark.parametrize("req", ["0108", "0110", "0143", "0902", "0200", "0A", "010C0D"])
 def test_unsupported_requests_have_no_data(req: str, base: Snapshot) -> None:
     assert ask(req, base) == ["NO DATA"]
 
@@ -276,6 +299,133 @@ def test_trailing_response_count_digit(base: Snapshot) -> None:
 def test_headers_and_spaces(headers: bool, spaces: bool, expected: str, base: Snapshot) -> None:
     settings = Settings(echo=False, headers=headers, spaces=spaces)
     assert ask("010C", snap(base, rpm=870.25), settings) == [expected]
+
+
+# --- Mode 22 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("req", "fields", "expected"),
+    [
+        ("222001", {"ethanol_frac": 1.0}, "62 20 01 FF"),
+        ("222001", {"ethanol_frac": 0.0}, "62 20 01 00"),
+        ("222001", {"ethanol_frac": 0.27}, "62 20 01 45"),  # 68.85
+        ("222002", {"injection_ms": 2.5}, "62 20 02 00 FA"),  # 250 x 0.01 ms
+        ("222002", {"injection_ms": 3.456}, "62 20 02 01 5A"),  # 345.6
+        ("222002", {"injection_ms": 0.0}, "62 20 02 00 00"),
+        ("222003", {"act": {"iac_steps": 120}}, "62 20 03 00 78"),
+        ("222003", {"act": {"iac_steps": 300}}, "62 20 03 01 2C"),
+        ("222006", {"lambda_target": 1.0}, "62 20 06 80 00"),  # 32768
+        ("222006", {"lambda_target": 0.8}, "62 20 06 66 66"),  # 26214.4
+        ("222006", {"lambda_target": 3.0}, "62 20 06 FF FF"),  # clamps
+        ("222007", {"mode": EngineMode.OFF}, "62 20 07 00"),
+        ("222007", {"mode": EngineMode.STOPPED}, "62 20 07 01"),
+        ("222007", {"mode": EngineMode.CRANK}, "62 20 07 02"),
+        ("222007", {"mode": EngineMode.IDLE}, "62 20 07 03"),
+        ("222007", {"mode": EngineMode.RUN}, "62 20 07 04"),
+        ("222007", {"mode": EngineMode.OVERRUN_CUT}, "62 20 07 05"),
+        ("222007", {"mode": EngineMode.REV_LIMIT}, "62 20 07 06"),
+    ],
+)
+def test_did_encoding(req: str, fields: dict[str, Any], expected: str, base: Snapshot) -> None:
+    assert ask(req, snap(base, **fields)) == [expected]
+
+
+ACT_OFF = dict.fromkeys(
+    (
+        "main_relay",
+        "fan_low",
+        "fan_high",
+        "ac_compressor",
+        "cold_start",
+        "lambda_heater",
+        "starter_inhibit",
+    ),
+    False,
+) | {"purge_pct": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("on", "expected"),
+    [
+        ({}, "00"),
+        ({"main_relay": True}, "01"),
+        ({"fan_low": True}, "02"),
+        ({"fan_high": True}, "04"),
+        ({"ac_compressor": True}, "08"),
+        ({"purge_pct": 12.5}, "10"),
+        ({"cold_start": True}, "20"),
+        ({"lambda_heater": True}, "40"),
+        ({"starter_inhibit": True}, "80"),
+        ({"main_relay": True, "lambda_heater": True, "fan_high": True}, "45"),
+    ],
+)
+def test_did_actuator_bits(on: dict[str, Any], expected: str, base: Snapshot) -> None:
+    assert ask("222004", snap(base, act=ACT_OFF | on)) == [f"62 20 04 {expected}"]
+
+
+@pytest.mark.parametrize(
+    ("status", "locked", "expected"),
+    [
+        (None, False, "00"),
+        (ImmoStatus.WAITING, False, "01"),
+        (ImmoStatus.AUTHORIZED, False, "02"),
+        (ImmoStatus.DENIED, False, "03"),
+        (ImmoStatus.DENIED, True, "04"),
+        (ImmoStatus.WAITING, True, "04"),  # key off during lockout
+    ],
+)
+def test_did_immobilizer(
+    status: ImmoStatus | None, locked: bool, expected: str, base: Snapshot
+) -> None:
+    s = snap(base, immo_status=status, immo_locked_out=locked, immo_challenge=bytes(16))
+    assert ask("222005", s) == [f"62 20 05 {expected}"]  # one status byte, never the challenge
+
+
+@pytest.mark.parametrize(
+    ("req", "expected"),
+    [
+        ("22F190", "7F 22 31"),  # VIN DID: not served
+        ("222000", "7F 22 31"),
+        ("222008", "7F 22 31"),
+        ("2220FF", "7F 22 31"),
+        ("22F400", "7F 22 31"),  # standardized OBD range: not used
+        ("22", "7F 22 13"),
+        ("2220", "7F 22 13"),
+        ("22200", "7F 22 13"),  # odd digit dropped as a response count -> 2220
+        ("22200101", "7F 22 13"),  # two DIDs
+        ("2220012002", "7F 22 13"),
+        ("22ZZZZ", "7F 22 13"),
+        ("22 20 0G", "7F 22 13"),
+        ("22-2001", "7F 22 13"),
+    ],
+)
+def test_mode22_negative_responses(req: str, expected: str, base: Snapshot) -> None:
+    assert ask(req, base) == [expected]
+
+
+def test_mode22_other_header_is_not_answered(base: Snapshot) -> None:
+    s = handle("ATSH7E1", QUIET, base, no_clear)[0]
+    assert ask("222001", base, s) == ["NO DATA"]
+    assert ask("22ZZZZ", base, s) == ["?"]
+
+
+@pytest.mark.parametrize(
+    ("headers", "spaces", "req", "expected"),
+    [
+        (False, False, "222001", "622001FF"),
+        (True, True, "222001", "7E8 04 62 20 01 FF"),
+        (True, False, "222001", "7E804622001FF"),
+        (True, True, "22F190", "7E8 03 7F 22 31"),
+        (True, False, "2220", "7E8037F2213"),
+        (True, True, "22ZZ", "7E8 03 7F 22 13"),
+    ],
+)
+def test_mode22_headers_and_spaces(
+    headers: bool, spaces: bool, req: str, expected: str, base: Snapshot
+) -> None:
+    settings = Settings(echo=False, headers=headers, spaces=spaces)
+    assert ask(req, snap(base, ethanol_frac=1.0), settings) == [expected]
 
 
 # --- Mode 03 / 04 ------------------------------------------------------------------------
@@ -390,6 +540,20 @@ def test_session(bridge: ObdBridge) -> None:
         assert talk(sock, b"03\n") == "43 00\r\r>"  # LF also ends a line
         assert talk(sock, b"04\r") == "44\r\r>"
         assert talk(sock, b"AT\xffI\r\n") == "ELM327 v1.5\r\r>"  # non-ASCII byte ignored
+
+
+def test_session_mode22_dids() -> None:
+    v = Vehicle(immobilizer=True)
+    v.warm()
+    for _ in run(v, WARM_IDLE):
+        pass
+    with ObdBridge(v, (Phase(1.0),), port=0) as b, connect(b) as sock:
+        assert talk(sock, b"ATE0\r") == "ATE0\rOK\r\r>"
+        ethanol = bytes.fromhex(talk(sock, b"222001\r").split("\r")[0])
+        assert ethanol[:3] == b"\x62\x20\x01" and len(ethanol) == 4
+        assert ethanol[3] <= 5  # gasoline tank, learned blend stays near 0
+        assert talk(sock, b"222005\r") == "62 20 05 02\r\r>"  # authorized key
+        assert talk(sock, b"22F190\r") == "7F 22 31\r\r>"
 
 
 def test_overlong_line_gets_question_mark(bridge: ObdBridge) -> None:

@@ -1,5 +1,5 @@
 """Fuel and spark calculations: speed-density fueling, ignition advance, enrichment,
-narrowband lambda PI and flex-fuel ethanol learning.
+narrowband lambda PI, flex-fuel ethanol learning and long-term fuel trim.
 
 Pure functions plus one frozen controller state. The source (Ciclo Diag vol. 13) gives
 only the injector (14-17 ohm) and coil primary (0.9-1.3 ohm) resistances on p. 190, so
@@ -63,6 +63,13 @@ TRIM_LIMIT: Final = 0.25  # shortcut: +-25% authority, assumed
 # --- Flex learning (all assumed) ---------------------------------------------------------
 FLEX_GAIN_PER_S: Final = 0.2  # shortcut: ethanol_frac rate per unit of integral trim
 FLEX_DEADBAND: Final = 0.01  # shortcut: ignore integral offsets this small
+# shortcut: closed-loop seconds of ethanol learning after a refuel or power-up (blend
+# unknown); a real flex ECU times it from the fuel-level jump. Outside it the LTFT learns.
+FLEX_WINDOW_S: Final = 180.0
+
+# --- Long-term fuel trim (all assumed) ---------------------------------------------------
+LTFT_GAIN_PER_S: Final = 0.05  # shortcut: slow integrator of the STFT bias, tau ~20 s
+LTFT_DEADBAND: Final = 0.005  # shortcut: ignore integral offsets this small
 
 
 def _clamp(value: float, lo: float, hi: float) -> float:
@@ -163,3 +170,12 @@ def learn_ethanol(ethanol_frac: float, integral: float, dt_s: float) -> float:
         return ethanol_frac
     step = FLEX_GAIN_PER_S * excess * dt_s
     return _clamp(ethanol_frac + (step if integral > 0.0 else -step), 0.0, 1.0)
+
+
+def learn_ltft(ltft: float, integral: float, dt_s: float) -> float:
+    """Long-term trim absorbs a persistent STFT bias so the short-term trim drifts back to 1.0."""
+    excess = abs(integral) - LTFT_DEADBAND
+    if excess <= 0.0:
+        return ltft
+    step = LTFT_GAIN_PER_S * excess * dt_s
+    return _clamp(ltft + (step if integral > 0.0 else -step), 1.0 - TRIM_LIMIT, 1.0 + TRIM_LIMIT)

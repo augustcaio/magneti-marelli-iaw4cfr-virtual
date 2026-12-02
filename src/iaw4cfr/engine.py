@@ -56,6 +56,13 @@ LAMBDA_RICH_V: Final = 0.85  # shortcut: typical zirconia rich level assumed, no
 LAMBDA_LEAN_V: Final = 0.05  # shortcut: typical zirconia lean level assumed, not in source
 LAMBDA_NOT_READY_V: Final = 0.45  # shortcut: cold-sensor bias assumed, not in source
 LAMBDA_SWITCH_WIDTH: Final = 0.01  # shortcut: switching steepness around lambda=1 assumed
+# Downstream (post-catalyst) O2 sensor: ASSUMED, not in source. The wiring diagram shows one
+# heated sensor only (pins 1/9/20); OBD-BR2 catalyst monitoring normally implies a second.
+# shortcut: catalyst oxygen storage as a first-order filter on the upstream lambda plus a
+# rich offset; replace with a storage-capacity model if a catalyst monitor is added.
+CAT_STORAGE_TAU_S: Final = 5.0  # shortcut: assumed smoothing of a healthy catalyst
+POST_CAT_LAMBDA_OFFSET: Final = 0.019  # shortcut: makes a healthy cat read ~0.67 V at lambda 1
+POST_CAT_SWITCH_WIDTH: Final = 0.03  # shortcut: flatter than upstream, assumed
 # Knock sensor on ECU pins 70/56/63.
 KNOCK_NOISE_V_PER_RPM: Final = 0.05 / 1000.0  # shortcut: background 50 mV/krpm assumed
 KNOCK_FACTOR: Final = 5.0  # shortcut: knock raises amplitude 5x over background, assumed
@@ -208,6 +215,15 @@ def lambda_voltage(lambda_actual: float, *, sensor_ready: bool) -> float:
     mid = (LAMBDA_RICH_V + LAMBDA_LEAN_V) / 2.0
     half = (LAMBDA_RICH_V - LAMBDA_LEAN_V) / 2.0
     return mid + half * math.tanh((1.0 - lambda_actual) / LAMBDA_SWITCH_WIDTH)
+
+
+def post_cat_voltage(lambda_filtered: float) -> float:
+    """Downstream O2 behind a healthy catalyst; ``lambda_filtered`` is the upstream lambda
+    after the ``CAT_STORAGE_TAU_S`` filter, so only sustained rich/lean moves it."""
+    mid = (LAMBDA_RICH_V + LAMBDA_LEAN_V) / 2.0
+    half = (LAMBDA_RICH_V - LAMBDA_LEAN_V) / 2.0
+    x = (1.0 - lambda_filtered + POST_CAT_LAMBDA_OFFSET) / POST_CAT_SWITCH_WIDTH
+    return mid + half * math.tanh(x)
 
 
 def knock_amplitude_v(rpm: float, *, knocking: bool) -> float:

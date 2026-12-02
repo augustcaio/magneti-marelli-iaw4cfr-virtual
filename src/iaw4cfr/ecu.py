@@ -61,6 +61,9 @@ class EcuInputs:
     ac_request: bool = False  # A/C switch; last with a default so old call sites work
     immo_response: tuple[bytes, bytes] | None = None  # (key_id, mac) from the transponder
     battery_v: float = 12.6  # supply voltage; last with a default so old call sites work
+    # shortcut: stands in for the main-tank fuel-level jump the real ECU sees from the panel
+    # (no fuel-level input in source); True for one step reopens the ethanol learning window.
+    refuel: bool = False
 
 
 class EngineMode(Enum):
@@ -102,6 +105,9 @@ class EcuOutputs:
     dtcs_stored: tuple[str, ...]  # confirmed since the last clear, in order
     mil_on: bool  # flag only: real MIL path unconfirmed, see iaw4cfr.diagnostics
     battery_v: float  # as read through the divider and ADC
+    long_term_trim: float = 1.0  # learned multiplier; injection uses fuel_trim * this
+    immo_status: ImmoStatus | None = None  # None = immobilizer not fitted
+    immo_locked_out: bool = False
 
 
 def quantize(volts: float) -> float:
@@ -139,7 +145,11 @@ def closed_loop_active(mode: EngineMode, *, coolant_c: float, run_time_s: float)
 
 
 class Ecu:
-    """Holds the operating mode, lambda loop and learned ethanol blend between steps.
+    """Holds the operating mode, lambda loop, learned ethanol blend and LTFT between steps.
+
+    Ethanol learns only inside ``FLEX_WINDOW_S`` of closed-loop time after power-up (blend
+    unknown) or a ``refuel`` input; outside it the long-term trim learns instead, so the two
+    never fight over the same STFT bias.
 
     ``immobilizer=None`` is an explicit simulator configuration, "immobilizer not fitted",
     and always authorizes; it is not a fallback. A fitted immobilizer fails closed: no
@@ -151,6 +161,8 @@ class Ecu:
         self.mode = EngineMode.OFF
         self.ethanol_frac = ethanol_frac  # shortcut: not persisted across power cycles
         self.loop = fuel_ignition.LambdaLoop()
+        self.long_term_trim = 1.0  # shortcut: not persisted across power cycles
+        self.flex_window_s = fuel_ignition.FLEX_WINDOW_S  # closed-loop time left to learn
         self.run_time_s = 0.0  # since start; stands in for lambda sensor heating
         self.outputs = actuators.ActuatorState()
         self.immobilizer = immobilizer
@@ -220,10 +232,18 @@ class Ecu:
         self.loop = fuel_ignition.lambda_loop_step(
             self.loop, lambda_v=lambda_v, dt_s=dt_s, active=active
         )
-        if active:
+        if inputs.refuel:
+            self.flex_window_s = fuel_ignition.FLEX_WINDOW_S
+        if active and self.flex_window_s > 0.0:
+            self.flex_window_s -= dt_s
             self.ethanol_frac = fuel_ignition.learn_ethanol(
                 self.ethanol_frac, self.loop.integral, dt_s
             )
+        elif active:
+            self.long_term_trim = fuel_ignition.learn_ltft(
+                self.long_term_trim, self.loop.integral, dt_s
+            )
+        correction = self.loop.trim * self.long_term_trim
 
         enrich = fuel_ignition.warmup_enrichment(coolant_c)
         if self.mode is EngineMode.CRANK:
@@ -235,7 +255,7 @@ class Ecu:
                 fuel_ignition.air_mass_mg(map_kpa, air_temp_c, rpm),
                 fuel_ignition.stoich_afr(self.ethanol_frac),
                 lambda_target,
-                self.loop.trim,
+                correction,
             )
         advance = fuel_ignition.advance_deg(rpm, map_kpa, coolant_c)
         self.outputs, commands = actuators.actuator_step(
@@ -257,7 +277,7 @@ class Ecu:
             start_allowed=authorized,
         )
         if active:
-            checks.update(diagnostics.lambda_checks(lambda_v, self.loop.trim))
+            checks.update(diagnostics.lambda_checks(lambda_v, correction))
         checks.update(diagnostics.battery_checks(battery_v, running=self.mode in RUNNING_MODES))
         if self.immobilizer is not None and self.immobilizer.status is not ImmoStatus.WAITING:
             checks[diagnostics.P0513] = self.immobilizer.status is ImmoStatus.DENIED
@@ -285,6 +305,9 @@ class Ecu:
             dtcs_stored=self.diagnostics.stored,
             mil_on=self.diagnostics.mil_on,
             battery_v=battery_v,
+            long_term_trim=self.long_term_trim,
+            immo_status=None if self.immobilizer is None else self.immobilizer.status,
+            immo_locked_out=self.immobilizer is not None and self.immobilizer.locked_out,
         )
 
     def freeze_frame(self, code: str) -> FreezeFrame | None:

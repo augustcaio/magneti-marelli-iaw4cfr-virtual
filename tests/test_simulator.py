@@ -5,7 +5,8 @@ import itertools
 import pytest
 
 from iaw4cfr import actuators as act
-from iaw4cfr import ecu
+from iaw4cfr import ecu, engine
+from iaw4cfr import fuel_ignition as fi
 from iaw4cfr.diagnostics import P0108, P0118, P0513
 from iaw4cfr.ecu import EngineMode as M
 from iaw4cfr.simulator import DT_S, SCENARIOS, Fault, Phase, Snapshot, Vehicle, run
@@ -27,6 +28,30 @@ def test_flex_learns_ethanol() -> None:
     _, trace = play("flex")
     assert trace[0].ecu.ethanol_frac == 0.0
     assert trace[-1].ecu.ethanol_frac >= 0.9
+
+
+def test_flex_phase_signals_refuel_and_ltft_stays_out() -> None:
+    v, trace = play("flex")
+    # The tank phase reopened the window: 120 s of closed loop left 60 s (55 s without it).
+    assert v.ecu.flex_window_s == pytest.approx(fi.FLEX_WINDOW_S - 120.0, abs=0.05)
+    assert v.refuel is False  # one-step pulse, already consumed
+    assert all(s.ecu.long_term_trim == 1.0 for s in trace)
+
+
+def test_downstream_o2_is_smoothed_near_stoich() -> None:
+    v = Vehicle()
+    v.warm()
+    tail = list(run(v, (Phase(0.5), Phase(1.5, starter=True), Phase(40.0))))[-1000:]
+    post = [s.lambda2_v for s in tail]
+    pre = [s.lambda_v for s in tail]
+    assert all(0.6 < x < 0.75 for x in post)  # healthy catalyst at lambda ~1
+    assert max(post) - min(post) < 0.1 * (max(pre) - min(pre))  # upstream keeps switching
+
+
+def test_downstream_o2_follows_sustained_rich_and_lean() -> None:
+    assert engine.post_cat_voltage(0.97) > 0.8
+    assert engine.post_cat_voltage(1.03) < 0.35
+    assert engine.post_cat_voltage(engine.LAMBDA_NO_COMBUSTION) < 0.1  # fuel cut: pure air
 
 
 def test_falha_sensor_sets_p0108_mil_and_freeze_frame() -> None:
