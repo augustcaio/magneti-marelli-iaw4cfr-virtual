@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 ADC_BITS: Final = 10  # shortcut: real IAW 4CFR resolution not in source
 ADC_VREF_V: Final = 5.0  # shortcut: real IAW 4CFR reference not in source
 ADC_LSB_V: Final = ADC_VREF_V / ((1 << ADC_BITS) - 1)
+BATTERY_DIVIDER: Final = 4.0  # shortcut: real divider not in source; 20 V reads as 5 V
 
 # --- Limp-home substitutes when a sensor reads out of range (all assumed) ---------------
 LIMP_COOLANT_C: Final = 80.0  # shortcut: near-warm default, assumed; confirm on real ECU
@@ -59,6 +60,7 @@ class EcuInputs:
     vss_frequency_hz: float
     ac_request: bool = False  # A/C switch; last with a default so old call sites work
     immo_response: tuple[bytes, bytes] | None = None  # (key_id, mac) from the transponder
+    battery_v: float = 12.6  # supply voltage; last with a default so old call sites work
 
 
 class EngineMode(Enum):
@@ -99,6 +101,7 @@ class EcuOutputs:
     dtcs_active: tuple[str, ...]  # confirmed and not healed
     dtcs_stored: tuple[str, ...]  # confirmed since the last clear, in order
     mil_on: bool  # flag only: real MIL path unconfirmed, see iaw4cfr.diagnostics
+    battery_v: float  # as read through the divider and ADC
 
 
 def quantize(volts: float) -> float:
@@ -202,6 +205,7 @@ class Ecu:
             (diagnostics.P0107, diagnostics.P0108),
         )
         rpm = inputs.ckp_frequency_hz * engine.SECONDS_PER_MINUTE / engine.CKP_TEETH
+        battery_v = quantize(inputs.battery_v / BATTERY_DIVIDER) * BATTERY_DIVIDER
 
         self.mode = next_mode(
             self.mode, ignition_on=inputs.ignition_on, rpm=rpm, throttle_pct=inputs.throttle_pct
@@ -254,6 +258,7 @@ class Ecu:
         )
         if active:
             checks.update(diagnostics.lambda_checks(lambda_v, self.loop.trim))
+        checks.update(diagnostics.battery_checks(battery_v, running=self.mode in RUNNING_MODES))
         if self.immobilizer is not None and self.immobilizer.status is not ImmoStatus.WAITING:
             checks[diagnostics.P0513] = self.immobilizer.status is ImmoStatus.DENIED
         if inputs.ignition_on:  # key off: ECU unpowered, nothing is tested
@@ -279,6 +284,7 @@ class Ecu:
             dtcs_active=self.diagnostics.active,
             dtcs_stored=self.diagnostics.stored,
             mil_on=self.diagnostics.mil_on,
+            battery_v=battery_v,
         )
 
     def freeze_frame(self, code: str) -> FreezeFrame | None:

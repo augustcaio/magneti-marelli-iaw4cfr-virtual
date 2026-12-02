@@ -123,6 +123,7 @@ class Vehicle:
                 vss_frequency_hz=engine.vss_frequency_hz(s.vehicle_speed_kmh),
                 ac_request=self.ac_on,
                 immo_response=response,
+                battery_v=s.battery_v,
             ),
         )
         # The starter relay only pulls in with the key on and R06 not inhibiting.
