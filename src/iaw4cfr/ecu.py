@@ -3,16 +3,20 @@
 Reads raw signals as the ECU sees them (volts, Hz, key line), converts them to physical
 values, decides whether fuel and spark are granted and computes them (see
 ``iaw4cfr.fuel_ignition``). Deterministic: state changes only through ``Ecu.step``.
-Pin-level output commands come from ``iaw4cfr.actuators``; electrical drive timing,
-immobilizer and DTCs are not modeled here.
+Pin-level output commands come from ``iaw4cfr.actuators``; the key check from
+``iaw4cfr.immobilizer``. Electrical drive timing and DTCs are not modeled here.
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
 from iaw4cfr import actuators, engine, fuel_ignition, sensors
+from iaw4cfr.immobilizer import Immobilizer, ImmoStatus
+
+logger = logging.getLogger(__name__)
 
 # --- ADC (assumed, see sensors.adc_counts) ---------------------------------------------
 ADC_BITS: Final = 10  # shortcut: real IAW 4CFR resolution not in source
@@ -52,6 +56,7 @@ class EcuInputs:
     lambda_v: float
     vss_frequency_hz: float
     ac_request: bool = False  # A/C switch; last with a default so old call sites work
+    immo_response: tuple[bytes, bytes] | None = None  # (key_id, mac) from the transponder
 
 
 class EngineMode(Enum):
@@ -87,6 +92,8 @@ class EcuOutputs:
     fuel_trim: float
     ethanol_frac: float  # learned blend, 0 gasoline .. 1 hydrated ethanol
     actuators: actuators.ActuatorCommands
+    immo_challenge: bytes | None  # sent on the transceiver line, pins 4/13 (p. 188)
+    immo_authorized: bool
 
 
 def quantize(volts: float) -> float:
@@ -124,15 +131,21 @@ def closed_loop_active(mode: EngineMode, *, coolant_c: float, run_time_s: float)
 
 
 class Ecu:
-    """Holds the operating mode, lambda loop and learned ethanol blend between steps."""
+    """Holds the operating mode, lambda loop and learned ethanol blend between steps.
 
-    def __init__(self, ethanol_frac: float = 0.0) -> None:
+    ``immobilizer=None`` is an explicit simulator configuration, "immobilizer not fitted",
+    and always authorizes; it is not a fallback. A fitted immobilizer fails closed: no
+    authorization, or any error in its path, means no combustion and a blocked starter.
+    """
+
+    def __init__(self, ethanol_frac: float = 0.0, immobilizer: Immobilizer | None = None) -> None:
         fuel_ignition.stoich_afr(ethanol_frac)  # validates the range
         self.mode = EngineMode.OFF
         self.ethanol_frac = ethanol_frac  # shortcut: not persisted across power cycles
         self.loop = fuel_ignition.LambdaLoop()
         self.run_time_s = 0.0  # since start; stands in for lambda sensor heating
         self.outputs = actuators.ActuatorState()
+        self.immobilizer = immobilizer
 
     def step(self, dt_s: float, inputs: EcuInputs) -> EcuOutputs:
         if not dt_s > 0.0:
@@ -158,7 +171,8 @@ class Ecu:
         self.mode = next_mode(
             self.mode, ignition_on=inputs.ignition_on, rpm=rpm, throttle_pct=inputs.throttle_pct
         )
-        combustion = self.mode in COMBUSTION_MODES
+        authorized, challenge = self._immo_step(dt_s, inputs)
+        combustion = authorized and self.mode in COMBUSTION_MODES
         stopped = self.mode in (EngineMode.OFF, EngineMode.STOPPED)
         self.run_time_s = 0.0 if stopped else self.run_time_s + dt_s
 
@@ -200,6 +214,7 @@ class Ecu:
             injection_ms=pulse_ms,
             advance_deg=advance,
             ac_request=inputs.ac_request,
+            start_allowed=authorized,
         )
         return EcuOutputs(
             mode=self.mode,
@@ -216,4 +231,19 @@ class Ecu:
             fuel_trim=self.loop.trim,
             ethanol_frac=self.ethanol_frac,
             actuators=commands,
+            immo_challenge=challenge,
+            immo_authorized=authorized,
         )
+
+    def _immo_step(self, dt_s: float, inputs: EcuInputs) -> tuple[bool, bytes | None]:
+        """(authorized, challenge on the line); any error here fails closed."""
+        if self.immobilizer is None:
+            return True, None
+        try:
+            status = self.immobilizer.step(
+                dt_s, ignition_on=inputs.ignition_on, response=inputs.immo_response
+            )
+        except Exception:  # fail closed on anything, incl. malformed responses
+            logger.exception("immobilizer error, start denied")
+            return False, None
+        return status is ImmoStatus.AUTHORIZED, self.immobilizer.challenge
