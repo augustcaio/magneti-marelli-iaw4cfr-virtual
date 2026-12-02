@@ -11,8 +11,6 @@ injector/coil edges) is not modeled.
 from dataclasses import dataclass
 from typing import Final
 
-from iaw4cfr import engine
-
 # --- Resistances (p. 190) ----------------------------------------------------------------
 IAC_COIL_RESISTANCE_OHM: Final = (45.0, 50.0)  # p. 190, pins 58-65 and 57-64
 PURGE_RESISTANCE_OHM: Final = (54.0, 66.0)  # p. 190, pin 52 to fuse 29
@@ -57,6 +55,9 @@ PURGE_DUTY_PCT: Final = 30.0  # shortcut: fixed duty; real ECUs map it on load a
 IAC_MAX_STEPS: Final = 200  # shortcut: travel assumed, not in source
 IAC_PARK_STEPS: Final = 120  # shortcut: key-off pre-position for the next start, assumed
 IAC_KI_STEPS_PER_RPM_S: Final = 0.05  # shortcut: integrator gain assumed
+# Idle targets. guia externo (Ford/Ciclo/telemetria), não verificado no carro
+IDLE_TARGET_RPM: Final = 850.0  # guide: 830-880 rpm
+IDLE_TARGET_AC_RPM: Final = 940.0  # guide: 920-980 rpm with the compressor engaged
 # Full-step sequence as levels on stepper pins 1..4: coil A = pins 1/2, coil B = pins 4/3.
 IAC_PHASES: Final = (
     (True, False, False, True),  # A+ B+
@@ -149,13 +150,19 @@ def actuator_step(
         raise ValueError(f"dt_s={dt_s} must be > 0")
     key_on_edge = ignition_on and not state.ignition_on
     prime_left_s = PUMP_PRIME_S if key_on_edge else max(0.0, state.prime_left_s - dt_s)
+    ac_compressor = (
+        ac_request
+        and ignition_on
+        and running
+        and throttle_pct < AC_WOT_PCT
+        and coolant_c < AC_CUT_COOLANT_C
+    )
     iac = state.iac_steps
     if not ignition_on:
         iac = float(IAC_PARK_STEPS)
     elif idle:
-        # shortcut: the engine model ignores idle air, so this integrator only drives the
-        # command; close the loop when engine.py models bypass air.
-        iac += IAC_KI_STEPS_PER_RPM_S * (engine.IDLE_RPM - rpm) * dt_s
+        target = IDLE_TARGET_AC_RPM if ac_compressor else IDLE_TARGET_RPM
+        iac += IAC_KI_STEPS_PER_RPM_S * (target - rpm) * dt_s
     state = ActuatorState(
         ignition_on=ignition_on,
         prime_left_s=prime_left_s if ignition_on else 0.0,
@@ -169,7 +176,6 @@ def actuator_step(
     running = running and ignition_on
     cranking = cranking and ignition_on
     combustion = combustion and ignition_on
-    ac_request = ac_request and ignition_on
     steps = round(state.iac_steps)
     pulse_ms = injection_ms if combustion else 0.0
     dwell_ms = DWELL_MS if combustion else 0.0
@@ -186,12 +192,9 @@ def actuator_step(
         cold_start=cranking
         and ethanol_frac >= COLD_START_ETHANOL_FRAC
         and coolant_c <= COLD_START_COOLANT_C,
-        fan_low=state.fan_low or ac_request,
+        fan_low=state.fan_low or (ac_request and ignition_on),
         fan_high=state.fan_high,
-        ac_compressor=ac_request
-        and running
-        and throttle_pct < AC_WOT_PCT
-        and coolant_c < AC_CUT_COOLANT_C,
+        ac_compressor=ac_compressor,
         purge_pct=PURGE_DUTY_PCT if closed_loop and ignition_on else 0.0,
         lambda_heater=running,
     )

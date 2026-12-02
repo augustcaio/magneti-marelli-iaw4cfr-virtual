@@ -168,3 +168,20 @@ def test_battery_rests_sags_cranking_and_charges_running() -> None:
     off = run(eng, 5.0, throttle_pct=0.0, starter_on=False, combustion=False)
     assert off[-1].rpm == 0.0
     assert off[-1].battery_v == pytest.approx(e.BATTERY_REST_V, abs=0.05)
+
+
+def test_idle_follows_iac_and_drops_with_ac_load() -> None:
+    def idle(**kw: Any) -> float:
+        eng = started_engine()
+        for _ in range(round(3.0 / DT)):
+            s = eng.step(DT, throttle_pct=0.0, starter_on=False, combustion=True, **kw)
+        return s.rpm
+
+    base = idle()
+    assert base == pytest.approx(e.IDLE_RPM, rel=0.01)
+    assert idle(iac_steps=e.IAC_BASE_STEPS + 25.0) == pytest.approx(base + 100.0, abs=5.0)
+    assert idle(ac_load=True) == pytest.approx(base - e.AC_LOAD_RPM, abs=5.0)
+    with pytest.raises(ValueError, match="iac_steps"):
+        e.Engine(ambient_c=25.0, baro_kpa=100.0).step(
+            DT, throttle_pct=0.0, starter_on=False, combustion=True, iac_steps=-1.0
+        )
