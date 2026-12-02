@@ -3,7 +3,8 @@
 Reads raw signals as the ECU sees them (volts, Hz, key line), converts them to physical
 values, decides whether fuel and spark are granted and computes them (see
 ``iaw4cfr.fuel_ignition``). Deterministic: state changes only through ``Ecu.step``.
-Actuator drive timing, immobilizer and DTCs build on this and are not modeled here.
+Pin-level output commands come from ``iaw4cfr.actuators``; electrical drive timing,
+immobilizer and DTCs are not modeled here.
 """
 
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
-from iaw4cfr import engine, fuel_ignition, sensors
+from iaw4cfr import actuators, engine, fuel_ignition, sensors
 
 # --- ADC (assumed, see sensors.adc_counts) ---------------------------------------------
 ADC_BITS: Final = 10  # shortcut: real IAW 4CFR resolution not in source
@@ -50,6 +51,7 @@ class EcuInputs:
     throttle_pct: float
     lambda_v: float
     vss_frequency_hz: float
+    ac_request: bool = False  # A/C switch; last with a default so old call sites work
 
 
 class EngineMode(Enum):
@@ -63,6 +65,9 @@ class EngineMode(Enum):
 
 
 COMBUSTION_MODES: Final = frozenset({EngineMode.CRANK, EngineMode.IDLE, EngineMode.RUN})
+RUNNING_MODES: Final = frozenset(
+    {EngineMode.IDLE, EngineMode.RUN, EngineMode.OVERRUN_CUT, EngineMode.REV_LIMIT}
+)
 CLOSED_LOOP_MODES: Final = frozenset({EngineMode.IDLE, EngineMode.RUN})
 
 
@@ -81,6 +86,7 @@ class EcuOutputs:
     lambda_target: float
     fuel_trim: float
     ethanol_frac: float  # learned blend, 0 gasoline .. 1 hydrated ethanol
+    actuators: actuators.ActuatorCommands
 
 
 def quantize(volts: float) -> float:
@@ -126,6 +132,7 @@ class Ecu:
         self.ethanol_frac = ethanol_frac  # shortcut: not persisted across power cycles
         self.loop = fuel_ignition.LambdaLoop()
         self.run_time_s = 0.0  # since start; stands in for lambda sensor heating
+        self.outputs = actuators.ActuatorState()
 
     def step(self, dt_s: float, inputs: EcuInputs) -> EcuOutputs:
         if not dt_s > 0.0:
@@ -176,6 +183,24 @@ class Ecu:
                 lambda_target,
                 self.loop.trim,
             )
+        advance = fuel_ignition.advance_deg(rpm, map_kpa, coolant_c)
+        self.outputs, commands = actuators.actuator_step(
+            self.outputs,
+            dt_s,
+            ignition_on=inputs.ignition_on,
+            cranking=self.mode is EngineMode.CRANK,
+            running=self.mode in RUNNING_MODES,
+            idle=self.mode is EngineMode.IDLE,
+            rpm=rpm,
+            coolant_c=coolant_c,
+            throttle_pct=inputs.throttle_pct,
+            ethanol_frac=self.ethanol_frac,
+            closed_loop=active,
+            combustion=combustion,
+            injection_ms=pulse_ms,
+            advance_deg=advance,
+            ac_request=inputs.ac_request,
+        )
         return EcuOutputs(
             mode=self.mode,
             rpm=rpm,
@@ -186,8 +211,9 @@ class Ecu:
             combustion=combustion,
             sensor_faults=frozenset(faults),
             injection_ms=pulse_ms,
-            advance_deg=fuel_ignition.advance_deg(rpm, map_kpa, coolant_c),
+            advance_deg=advance,
             lambda_target=lambda_target,
             fuel_trim=self.loop.trim,
             ethanol_frac=self.ethanol_frac,
+            actuators=commands,
         )
