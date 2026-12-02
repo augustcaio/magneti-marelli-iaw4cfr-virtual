@@ -1,0 +1,195 @@
+"""Simplified, deterministic model of the Ford Rocam 1.0 Flex engine.
+
+Produces the physical state the ECU sensors read, plus the motion-driven signals
+(crank wheel, lambda, knock, vehicle speed). Pure simulation: the source diagram
+(Ciclo Diag vol. 13) has no engine data, so every engine constant below is an
+assumption marked ``shortcut:``. No wall clock, no randomness: time advances only
+through ``Engine.step(dt_s)``.
+"""
+
+import math
+from dataclasses import dataclass
+from typing import Final
+
+from iaw4cfr import sensors
+
+# --- Engine constants (all assumed) -----------------------------------------------------
+DISPLACEMENT_CC: Final = 999.0  # shortcut: nominal Rocam 1.0, not in source; confirm on engine
+IDLE_RPM: Final = 850.0  # shortcut: warm idle assumed, not in source; confirm on engine
+REDLINE_RPM: Final = 6000.0  # shortcut: assumed, not in source; confirm on engine
+CRANK_RPM: Final = 250.0  # shortcut: starter speed assumed, not in source; measure on engine
+FIRING_MIN_RPM: Final = 150.0  # shortcut: min speed for combustion to catch, assumed
+STALL_RPM: Final = 50.0  # shortcut: unfired spin-down snaps to 0 below this, assumed
+RPM_TAU_S: Final = 0.3  # shortcut: rpm time constant assumed; fit to logged data
+MAP_IDLE_KPA: Final = 35.0  # shortcut: idle vacuum assumed, not in source; confirm on engine
+MAP_TAU_S: Final = 0.1  # shortcut: manifold fill time constant assumed
+THERMOSTAT_C: Final = 90.0  # shortcut: thermostat opening temp assumed, not in source
+COOLANT_TAU_S: Final = 300.0  # shortcut: warm-up time constant assumed
+INTAKE_HEAT_SOAK: Final = 0.1  # shortcut: intake air gains 10% of coolant rise over ambient
+LAMBDA_NO_COMBUSTION: Final = 2.0  # shortcut: pure air is lambda=inf, capped for the model
+
+# --- Signals (all assumed) --------------------------------------------------------------
+# Crank sensor on ECU pins 53/67.
+CKP_TEETH: Final = 36  # shortcut: 36-1 crank wheel assumed, not in source; confirm on engine
+CKP_MISSING: Final = 1  # shortcut: 36-1 crank wheel assumed, not in source; confirm on engine
+CKP_PITCH_DEG: Final = 360.0 / CKP_TEETH
+# Narrowband lambda sensor on ECU pins 1/20.
+LAMBDA_RICH_V: Final = 0.85  # shortcut: typical zirconia rich level assumed, not in source
+LAMBDA_LEAN_V: Final = 0.05  # shortcut: typical zirconia lean level assumed, not in source
+LAMBDA_NOT_READY_V: Final = 0.45  # shortcut: cold-sensor bias assumed, not in source
+LAMBDA_SWITCH_WIDTH: Final = 0.01  # shortcut: switching steepness around lambda=1 assumed
+# Knock sensor on ECU pins 70/56/63.
+KNOCK_NOISE_V_PER_RPM: Final = 0.05 / 1000.0  # shortcut: background 50 mV/krpm assumed
+KNOCK_FACTOR: Final = 5.0  # shortcut: knock raises amplitude 5x over background, assumed
+# Vehicle speed sensor on ECU pin 50.
+VSS_PULSES_PER_KM: Final = 5000.0  # shortcut: assumed, not in source; measure on the car
+
+SECONDS_PER_MINUTE: Final = 60.0
+SECONDS_PER_HOUR: Final = 3600.0
+CYCLE_DEG: Final = 720.0  # four-stroke cycle
+
+
+@dataclass(frozen=True, slots=True)
+class EngineState:
+    time_s: float
+    rpm: float
+    crank_angle_deg: float  # 0-720, four-stroke cycle
+    map_kpa: float
+    coolant_c: float
+    intake_air_c: float
+    throttle_pct: float
+    vehicle_speed_kmh: float
+    lambda_actual: float
+
+
+def _approach(value: float, target: float, dt_s: float, tau_s: float) -> float:
+    """Exact first-order step: stable for any dt."""
+    return target + (value - target) * math.exp(-dt_s / tau_s)
+
+
+class Engine:
+    """First-order engine model; ``step`` advances it and returns the new state."""
+
+    def __init__(self, ambient_c: float, baro_kpa: float) -> None:
+        if not MAP_IDLE_KPA < baro_kpa <= sensors.MAP_RANGE_KPA[1]:
+            hi = sensors.MAP_RANGE_KPA[1]
+            raise ValueError(f"baro_kpa={baro_kpa} outside ({MAP_IDLE_KPA}, {hi}]")
+        self.ambient_c = ambient_c
+        self.baro_kpa = baro_kpa
+        self.state = EngineState(
+            time_s=0.0,
+            rpm=0.0,
+            crank_angle_deg=0.0,
+            map_kpa=baro_kpa,
+            coolant_c=ambient_c,
+            intake_air_c=ambient_c,
+            throttle_pct=0.0,
+            vehicle_speed_kmh=0.0,
+            lambda_actual=LAMBDA_NO_COMBUSTION,
+        )
+
+    def step(
+        self,
+        dt_s: float,
+        *,
+        throttle_pct: float,
+        starter_on: bool,
+        combustion: bool,
+        lambda_cmd: float = 1.0,
+        vehicle_speed_kmh: float = 0.0,
+    ) -> EngineState:
+        """Advance by ``dt_s``. ``combustion`` is the ECU's fuel-and-spark permission."""
+        if not dt_s > 0.0:
+            raise ValueError(f"dt_s={dt_s} must be > 0")
+        if not 0.0 <= throttle_pct <= 100.0:
+            raise ValueError(f"throttle_pct={throttle_pct} outside [0, 100]")
+        if not lambda_cmd > 0.0:
+            raise ValueError(f"lambda_cmd={lambda_cmd} must be > 0")
+        if not vehicle_speed_kmh >= 0.0:
+            raise ValueError(f"vehicle_speed_kmh={vehicle_speed_kmh} must be >= 0")
+        s = self.state
+        open_frac = throttle_pct / 100.0
+
+        firing = combustion and s.rpm >= FIRING_MIN_RPM
+        if firing:
+            target_rpm = IDLE_RPM + open_frac * (REDLINE_RPM - IDLE_RPM)
+        else:
+            target_rpm = CRANK_RPM if starter_on else 0.0
+        rpm = _approach(s.rpm, target_rpm, dt_s, RPM_TAU_S)
+        if not firing and not starter_on and rpm < STALL_RPM:
+            rpm = 0.0
+
+        # Vacuum grows with speed up to idle; a stopped engine reads baro.
+        map_running = MAP_IDLE_KPA + open_frac * (self.baro_kpa - MAP_IDLE_KPA)
+        map_target = self.baro_kpa - (self.baro_kpa - map_running) * min(rpm / IDLE_RPM, 1.0)
+        map_kpa = _approach(s.map_kpa, map_target, dt_s, MAP_TAU_S)
+
+        coolant_target = THERMOSTAT_C if rpm > 0.0 else self.ambient_c
+        coolant_c = _approach(s.coolant_c, coolant_target, dt_s, COOLANT_TAU_S)
+
+        self.state = EngineState(
+            time_s=s.time_s + dt_s,
+            rpm=rpm,
+            crank_angle_deg=(s.crank_angle_deg + rpm / SECONDS_PER_MINUTE * 360.0 * dt_s)
+            % CYCLE_DEG,
+            map_kpa=map_kpa,
+            coolant_c=coolant_c,
+            intake_air_c=self.ambient_c + INTAKE_HEAT_SOAK * (coolant_c - self.ambient_c),
+            throttle_pct=throttle_pct,
+            vehicle_speed_kmh=vehicle_speed_kmh,
+            # shortcut: no transport delay or mixing lag; add one if the ECU loop needs it.
+            lambda_actual=lambda_cmd if firing else LAMBDA_NO_COMBUSTION,
+        )
+        return self.state
+
+
+def ckp_tooth(crank_angle_deg: float) -> int | None:
+    """Tooth index under the crank sensor, or None inside the missing-tooth gap."""
+    tooth = int((crank_angle_deg % 360.0) // CKP_PITCH_DEG)
+    return tooth if tooth < CKP_TEETH - CKP_MISSING else None
+
+
+def ckp_frequency_hz(rpm: float) -> float:
+    """Tooth-pitch frequency at the crank sensor (counts the missing positions too)."""
+    return rpm / SECONDS_PER_MINUTE * CKP_TEETH
+
+
+def lambda_voltage(lambda_actual: float, *, sensor_ready: bool) -> float:
+    """Narrowband zirconia output: rich > 0.6 V, lean < 0.3 V, bias when cold."""
+    if not sensor_ready:
+        return LAMBDA_NOT_READY_V
+    mid = (LAMBDA_RICH_V + LAMBDA_LEAN_V) / 2.0
+    half = (LAMBDA_RICH_V - LAMBDA_LEAN_V) / 2.0
+    return mid + half * math.tanh((1.0 - lambda_actual) / LAMBDA_SWITCH_WIDTH)
+
+
+def knock_amplitude_v(rpm: float, *, knocking: bool) -> float:
+    """Knock sensor amplitude: mechanical noise rising with rpm, amplified when knocking."""
+    noise_v = KNOCK_NOISE_V_PER_RPM * rpm
+    return noise_v * KNOCK_FACTOR if knocking else noise_v
+
+
+def vss_frequency_hz(speed_kmh: float) -> float:
+    """Vehicle speed sensor pulse frequency."""
+    return speed_kmh / SECONDS_PER_HOUR * VSS_PULSES_PER_KM
+
+
+def _clamp(value: float, rng: tuple[float, float]) -> float:
+    return min(max(value, rng[0]), rng[1])
+
+
+def sensor_voltages(state: EngineState) -> dict[str, float]:
+    """Analog sensor voltages for ``state``.
+
+    The model can leave a sensor's table span (e.g. -10 degC ambient), where
+    ``iaw4cfr.sensors`` raises; clamp to the span first so this never raises.
+    """
+    return {
+        "air_temp_v": sensors.air_temp_voltage(
+            _clamp(state.intake_air_c, sensors.AIR_TEMP_RANGE_C)
+        ),
+        "coolant_v": sensors.coolant_temp_voltage(
+            _clamp(state.coolant_c, sensors.COOLANT_TEMP_RANGE_C)
+        ),
+        "map_v": sensors.map_voltage(_clamp(state.map_kpa, sensors.MAP_RANGE_KPA)),
+    }
