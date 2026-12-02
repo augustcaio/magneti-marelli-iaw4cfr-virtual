@@ -17,8 +17,8 @@ que não compartilham arquivos com a `main`.
 | `feat/fuel-ignition` | Tempo de injeção, avanço de ignição e adaptação flex pela sonda lambda | incorporada na `dev` (#5) |
 | `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | incorporada na `dev` (#6) |
 | `feat/immobilizer` | Emulação lógica do imobilizador (transponder) liberando a partida | incorporada na `dev` (#7) |
-| `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | em desenvolvimento |
-| `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | planejada |
+| `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | incorporada na `dev` (#8) |
+| `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | em desenvolvimento |
 
 Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
