@@ -1,9 +1,9 @@
 """ECU core: input conditioning, engine operating mode and combustion permission.
 
 Reads raw signals as the ECU sees them (volts, Hz, key line), converts them to physical
-values and decides whether fuel and spark are granted. Deterministic: state changes only
-through ``Ecu.step``. Fuel/ignition maps, actuators, immobilizer and DTCs build on this
-and are not modeled here.
+values, decides whether fuel and spark are granted and computes them (see
+``iaw4cfr.fuel_ignition``). Deterministic: state changes only through ``Ecu.step``.
+Actuator drive timing, immobilizer and DTCs build on this and are not modeled here.
 """
 
 from collections.abc import Callable
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
-from iaw4cfr import engine, sensors
+from iaw4cfr import engine, fuel_ignition, sensors
 
 # --- ADC (assumed, see sensors.adc_counts) ---------------------------------------------
 ADC_BITS: Final = 10  # shortcut: real IAW 4CFR resolution not in source
@@ -63,6 +63,7 @@ class EngineMode(Enum):
 
 
 COMBUSTION_MODES: Final = frozenset({EngineMode.CRANK, EngineMode.IDLE, EngineMode.RUN})
+CLOSED_LOOP_MODES: Final = frozenset({EngineMode.IDLE, EngineMode.RUN})
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,11 @@ class EcuOutputs:
     throttle_pct: float
     combustion: bool
     sensor_faults: frozenset[str]
+    injection_ms: float  # 0 when no combustion
+    advance_deg: float  # deg BTDC
+    lambda_target: float
+    fuel_trim: float
+    ethanol_frac: float  # learned blend, 0 gasoline .. 1 hydrated ethanol
 
 
 def quantize(volts: float) -> float:
@@ -102,11 +108,24 @@ def next_mode(
     return EngineMode.IDLE if closed else EngineMode.RUN
 
 
-class Ecu:
-    """Holds the operating mode between steps."""
+def closed_loop_active(mode: EngineMode, *, coolant_c: float, run_time_s: float) -> bool:
+    """Lambda PI runs only warm, with a ready sensor, in IDLE or RUN."""
+    return (
+        mode in CLOSED_LOOP_MODES
+        and coolant_c >= fuel_ignition.CLOSED_LOOP_COOLANT_C
+        and run_time_s >= fuel_ignition.LAMBDA_SENSOR_WARMUP_S
+    )
 
-    def __init__(self) -> None:
+
+class Ecu:
+    """Holds the operating mode, lambda loop and learned ethanol blend between steps."""
+
+    def __init__(self, ethanol_frac: float = 0.0) -> None:
+        fuel_ignition.stoich_afr(ethanol_frac)  # validates the range
         self.mode = EngineMode.OFF
+        self.ethanol_frac = ethanol_frac  # shortcut: not persisted across power cycles
+        self.loop = fuel_ignition.LambdaLoop()
+        self.run_time_s = 0.0  # since start; stands in for lambda sensor heating
 
     def step(self, dt_s: float, inputs: EcuInputs) -> EcuOutputs:
         if not dt_s > 0.0:
@@ -132,6 +151,31 @@ class Ecu:
         self.mode = next_mode(
             self.mode, ignition_on=inputs.ignition_on, rpm=rpm, throttle_pct=inputs.throttle_pct
         )
+        combustion = self.mode in COMBUSTION_MODES
+        stopped = self.mode in (EngineMode.OFF, EngineMode.STOPPED)
+        self.run_time_s = 0.0 if stopped else self.run_time_s + dt_s
+
+        active = closed_loop_active(self.mode, coolant_c=coolant_c, run_time_s=self.run_time_s)
+        self.loop = fuel_ignition.lambda_loop_step(
+            self.loop, lambda_v=quantize(inputs.lambda_v), dt_s=dt_s, active=active
+        )
+        if active:
+            self.ethanol_frac = fuel_ignition.learn_ethanol(
+                self.ethanol_frac, self.loop.integral, dt_s
+            )
+
+        enrich = fuel_ignition.warmup_enrichment(coolant_c)
+        if self.mode is EngineMode.CRANK:
+            enrich *= fuel_ignition.crank_enrichment(coolant_c)
+        lambda_target = 1.0 / enrich
+        pulse_ms = 0.0
+        if combustion:
+            pulse_ms = fuel_ignition.injection_ms(
+                fuel_ignition.air_mass_mg(map_kpa, air_temp_c, rpm),
+                fuel_ignition.stoich_afr(self.ethanol_frac),
+                lambda_target,
+                self.loop.trim,
+            )
         return EcuOutputs(
             mode=self.mode,
             rpm=rpm,
@@ -139,6 +183,11 @@ class Ecu:
             coolant_c=coolant_c,
             air_temp_c=air_temp_c,
             throttle_pct=inputs.throttle_pct,
-            combustion=self.mode in COMBUSTION_MODES,
+            combustion=combustion,
             sensor_faults=frozenset(faults),
+            injection_ms=pulse_ms,
+            advance_deg=fuel_ignition.advance_deg(rpm, map_kpa, coolant_c),
+            lambda_target=lambda_target,
+            fuel_trim=self.loop.trim,
+            ethanol_frac=self.ethanol_frac,
         )
