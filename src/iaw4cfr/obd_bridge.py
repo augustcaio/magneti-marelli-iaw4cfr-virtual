@@ -2,12 +2,14 @@
 
 Two layers:
 - ``handle``: pure command handler. One line in, the adapter's reply out (echo, data lines,
-  ``>`` prompt). AT commands plus SAE J1979 modes 01/03/04, answered as one ECU on
-  ISO 15765-4 CAN 11-bit 500 kbit/s (protocol 6, response header ``7E8``).
+  ``>`` prompt). AT commands, SAE J1979 modes 01/03/04 and mode 22 extended data
+  (``DIDS``), answered as one ECU on ISO 15765-4 CAN 11-bit 500 kbit/s (protocol 6,
+  response header ``7E8``).
 - ``ObdBridge``: a ``Vehicle`` stepped in a background thread paced to the wall clock, and a
   threaded TCP server feeding each client line through ``handle``.
 
-Limits, on purpose: one PID per mode 01 request, no mode 02/09/22 (``NO DATA``), a bare CR
+Limits, on purpose: one PID per mode 01 request and one DID per mode 22 request (an unknown
+DID gets ``7F 22 31``, a request of the wrong length ``NO DATA``), no mode 02/09, a bare CR
 does not repeat the last command, CAN multi-frame replies are shown without padding bytes.
 Common v1.5 setup commands (ATAT1, ATSTxx, ATCAF1, ...) are validated and answered ``OK`` but
 change nothing, since the bus is virtual. Only requests to header ``7DF`` (functional) or
@@ -71,9 +73,9 @@ def _byte(value: float, hi: int = 0xFF) -> int:
     return round(max(0.0, min(float(hi), value)))
 
 
-def _stft(s: Snapshot) -> int:
+def _trim(trim: float) -> int:
     """J1979 trim byte: (A - 128) * 100 / 128 %."""
-    return _byte((s.ecu.fuel_trim - 1.0) * 128.0 + 128.0)
+    return _byte((trim - 1.0) * 128.0 + 128.0)
 
 
 def _pid01(s: Snapshot) -> bytes:
@@ -95,14 +97,17 @@ PIDS: Final[dict[int, Callable[[Snapshot], bytes]]] = {
     # this tracks air charge but ignores VE and temperature. A * 100 / 255 %.
     0x04: lambda s: bytes((_byte(s.ecu.map_kpa / BARO_KPA * 255.0),)),
     0x05: lambda s: bytes((_byte(s.ecu.coolant_c + 40.0),)),  # A - 40 °C
-    0x06: lambda s: bytes((_stft(s),)),
+    0x06: lambda s: bytes((_trim(s.ecu.fuel_trim),)),
+    # LTFT = the PI integral: the model's only other adaptation is the flex blend (DID F001).
+    0x07: lambda s: bytes((_trim(s.ecu.long_term_trim),)),
     0x0B: lambda s: bytes((_byte(s.ecu.map_kpa),)),  # A kPa
     0x0C: lambda s: _u16(s.ecu.rpm * 4.0),  # (256A + B) / 4 rpm
     0x0D: lambda s: bytes((_byte(s.engine.vehicle_speed_kmh),)),  # A km/h
     0x0E: lambda s: bytes((_byte((s.ecu.advance_deg + 64.0) * 2.0),)),  # A / 2 - 64 °
     0x0F: lambda s: bytes((_byte(s.ecu.air_temp_c + 40.0),)),  # A - 40 °C
     0x11: lambda s: bytes((_byte(s.ecu.throttle_pct * 255.0 / 100.0),)),  # A * 100 / 255 %
-    0x14: lambda s: bytes((_byte(s.lambda_v / 0.005), _stft(s))),  # A * 0.005 V, B trim
+    0x14: lambda s: bytes((_byte(s.lambda_v / 0.005), _trim(s.ecu.fuel_trim))),  # A*0.005 V
+    0x15: lambda s: bytes((_byte(s.lambda2_v / 0.005), 0xFF)),  # B = FF: not used for trim
     0x42: lambda s: _u16(s.ecu.battery_v * 1000.0),  # (256A + B) / 1000 V
 }
 # A bitmap PID (0x20, 0x40, ...) is itself supported when some PID lies beyond it.
@@ -116,6 +121,20 @@ def bitmap(base: int) -> bytes:
         if base < pid <= base + 0x20:
             bits |= 1 << (base + 0x20 - pid)
     return bits.to_bytes(4, "big")
+
+
+def _relays(s: Snapshot) -> bytes:
+    a = s.ecu.actuators
+    return bytes((a.fan_low | a.fan_high << 1 | a.ac_compressor << 2 | a.cold_start << 3,))
+
+
+# Mode 22 DID -> data bytes. Manufacturer-specific, so this layout is the bridge's own.
+DIDS: Final[dict[int, Callable[[Snapshot], bytes]]] = {
+    0xF001: lambda s: bytes((_byte(s.ecu.ethanol_frac * 100.0, 100),)),  # learned ethanol %
+    0xF002: lambda s: _u16(s.ecu.actuators.iac_steps),  # IAC stepper target, steps
+    0xF003: lambda s: _u16(s.ecu.injection_ms * 100.0),  # pulse width, (256A + B) / 100 ms
+    0xF004: _relays,  # bit0 fan low, bit1 fan high, bit2 A/C clutch, bit3 cold-start pump
+}
 
 
 DTC_LETTERS: Final = "PCBU"
@@ -154,6 +173,14 @@ def _obd(request: bytes, snap: Snapshot, clear_dtcs: Callable[[], None]) -> byte
     elif mode == 0x04 and not rest:
         clear_dtcs()
         return b"\x44"
+    elif mode == 0x22 and len(rest) == 2:
+        did = int.from_bytes(rest)
+        if did not in DIDS:
+            return b"\x7f\x22\x31"  # negative response: requestOutOfRange
+        try:
+            return b"\x62" + rest + DIDS[did](snap)
+        except ValueError:  # NaN from the model
+            return None
     return None
 
 

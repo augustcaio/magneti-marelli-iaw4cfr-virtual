@@ -24,6 +24,12 @@ DT_S: Final = 0.01
 # The engine's lambda has no transport delay; without one the PI P-jump locks into a
 # 2-step cycle that can sit off stoich. Port-to-sensor delay ~0.1 s is typical at idle.
 EXHAUST_DELAY_S: Final = 0.1
+# Post-cat (sensor 2) model: a lit catalyst stores oxygen, so the downstream sensor sits
+# steady a bit rich of the switch point and only echoes sensor 1 through a slow lag.
+CAT_LIGHT_OFF_C: Final = fi.CLOSED_LOOP_COOLANT_C  # shortcut: coolant stands in for cat temp
+POSTCAT_V: Final = 0.65  # shortcut: typical healthy-cat downstream level, assumed
+POSTCAT_ECHO: Final = 0.1  # shortcut: share of sensor 1 swing passed through, assumed
+POSTCAT_TAU_S: Final = 2.0  # shortcut: oxygen storage lag, assumed
 BARO_KPA: Final = 100.0  # shortcut: sea level; expose it if altitude scenarios appear
 
 # Simulation-only key material: the real transponder secrets are not in source.
@@ -46,6 +52,7 @@ class Snapshot:
     engine: engine.EngineState
     ecu: ecu.EcuOutputs
     lambda_v: float  # O2 sensor volts sent to the ECU this step (before its ADC)
+    lambda2_v: float  # post-cat O2 sensor volts (bank 1 sensor 2), monitoring only
 
 
 class Vehicle:
@@ -77,6 +84,7 @@ class Vehicle:
         # (release time, lambda) pairs in flight from the port to the sensor.
         self._exhaust: deque[tuple[float, float]] = deque()
         self._lambda_at_sensor = engine.LAMBDA_NO_COMBUSTION
+        self._lambda2_v = 0.0
         self._last: ecu.EcuOutputs | None = None
 
     def warm(self) -> None:
@@ -110,6 +118,13 @@ class Vehicle:
         challenge = last.immo_challenge if last is not None else None
         response = None
         lambda_v = engine.lambda_voltage(self._lambda_at_sensor, sensor_ready=True)
+        lit = (
+            s.coolant_c >= CAT_LIGHT_OFF_C and self._lambda_at_sensor < engine.LAMBDA_NO_COMBUSTION
+        )
+        target = engine.LAMBDA_LEAN_V  # cold cat or no exhaust gas: reads lean
+        if lit:
+            target = POSTCAT_V + POSTCAT_ECHO * (lambda_v - fi.LAMBDA_SWITCH_V)
+        self._lambda2_v += (target - self._lambda2_v) * min(dt_s / POSTCAT_TAU_S, 1.0)
         if self.key_on and challenge is not None:
             response = (self.key.key_id, self.key.respond(challenge))
         out = self.ecu.step(
@@ -141,7 +156,7 @@ class Vehicle:
             ac_load=out.actuators.ac_compressor,
         )
         self._last = out
-        return Snapshot(state, out, lambda_v)
+        return Snapshot(state, out, lambda_v, self._lambda2_v)
 
 
 @dataclass(frozen=True, slots=True)

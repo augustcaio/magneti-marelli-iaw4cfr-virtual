@@ -41,10 +41,12 @@ def base() -> Snapshot:
 
 def snap(base: Snapshot, *, engine: dict[str, Any] | None = None, **ecu: Any) -> Snapshot:
     lam = ecu.pop("lambda_v", base.lambda_v)
+    lam2 = ecu.pop("lambda2_v", base.lambda2_v)
     return Snapshot(
         dataclasses.replace(base.engine, **(engine or {})),
         dataclasses.replace(base.ecu, **ecu),
         lam,
+        lam2,
     )
 
 
@@ -134,7 +136,7 @@ def test_app_init_sequence_gets_no_question_mark(base: Snapshot) -> None:
         s, text = handle(cmd, s, base, no_clear)
         assert "?" not in text, cmd
     _, text = handle("0100", s, base, no_clear)
-    assert text == "41009C3E9001\r\r>"
+    assert text == "41009E3E9801\r\r>"
 
 
 @pytest.mark.parametrize(("header", "answered"), [("7DF", True), ("7E0", True), ("7E1", False)])
@@ -180,6 +182,10 @@ def test_linefeeds(base: Snapshot) -> None:
         ("0106", {"fuel_trim": 0.75}, "41 06 60"),  # -25 %: 128 - 32 = 96
         ("0106", {"fuel_trim": 0.0}, "41 06 00"),  # -100 %
         ("0106", {"fuel_trim": 3.0}, "41 06 FF"),  # clamps
+        ("0107", {"long_term_trim": 1.0}, "41 07 80"),
+        ("0107", {"long_term_trim": 1.1}, "41 07 8D"),
+        ("0107", {"long_term_trim": 0.75}, "41 07 60"),
+        ("0107", {"long_term_trim": 3.0}, "41 07 FF"),
         ("010B", {"map_kpa": 35.0}, "41 0B 23"),
         ("010B", {"map_kpa": 300.0}, "41 0B FF"),
         ("010C", {"rpm": 870.25}, "41 0C 0D 99"),  # 3481
@@ -197,6 +203,9 @@ def test_linefeeds(base: Snapshot) -> None:
         ("0114", {"lambda_v": 0.45, "fuel_trim": 1.0}, "41 14 5A 80"),
         ("0114", {"lambda_v": 0.8, "fuel_trim": 0.9}, "41 14 A0 73"),  # 160; 128 - 12.8
         ("0114", {"lambda_v": 2.0, "fuel_trim": 1.0}, "41 14 FF 80"),
+        ("0115", {"lambda2_v": 0.65}, "41 15 82 FF"),  # 130 * 0.005 = 0.65 V
+        ("0115", {"lambda2_v": 0.0}, "41 15 00 FF"),
+        ("0115", {"lambda2_v": 2.0}, "41 15 FF FF"),
         ("0142", {"battery_v": 14.1}, "41 42 37 14"),  # 14100 mV
         ("0142", {"battery_v": 0.0}, "41 42 00 00"),
     ],
@@ -217,6 +226,7 @@ def test_pid_speed(kmh: float, expected: str, base: Snapshot) -> None:
         ("010C", {"rpm": math.inf}, "41 0C FF FF"),
         ("0105", {"coolant_c": -math.inf}, "41 05 00"),
         ("0142", {"battery_v": math.nan}, "NO DATA"),
+        ("22F003", {"injection_ms": math.nan}, "NO DATA"),
     ],
 )
 def test_non_finite_values(req: str, fields: dict[str, Any], expected: str, base: Snapshot) -> None:
@@ -228,6 +238,10 @@ def test_real_idle_values_are_sane(base: Snapshot) -> None:
     assert 700 < int.from_bytes(rpm[2:]) / 4 < 1000
     o2 = bytes.fromhex(ask("0114", base)[0])
     assert o2[2] == round(base.lambda_v / 0.005)
+    o2b = bytes.fromhex(ask("0115", base)[0])
+    assert o2b[2] == round(base.lambda2_v / 0.005) and o2b[3] == 0xFF
+    ltft = bytes.fromhex(ask("0107", base)[0])[2]
+    assert abs((ltft - 128) * 100 / 128) < 5.0  # flex learning holds the integral near 0
 
 
 def decode_bitmap(line: str, base_pid: int) -> set[int]:
@@ -238,16 +252,20 @@ def decode_bitmap(line: str, base_pid: int) -> set[int]:
 
 
 def test_bitmaps_match_implemented_pids(base: Snapshot) -> None:
-    assert ask("0100", base) == ["41 00 9C 3E 90 01"]  # hand-computed for the set below
+    assert ask("0100", base) == ["41 00 9E 3E 98 01"]  # hand-computed for the set below
     assert ask("0120", base) == ["41 20 00 00 00 01"]
     assert ask("0140", base) == ["41 40 40 00 00 00"]
     advertised = set().union(*(decode_bitmap(ask(f"01{b:02X}", base)[0], b) for b in (0, 32, 64)))
     assert advertised == set(PIDS) | {0x20, 0x40}
-    assert set(PIDS) == {0x01, 0x04, 0x05, 0x06, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x14, 0x42}
+    assert set(PIDS) == {
+        *(0x01, 0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x14, 0x15, 0x42)
+    }
     assert ask("0160", base) == ["NO DATA"]  # not advertised in 0140
 
 
-@pytest.mark.parametrize("req", ["0107", "0110", "0143", "0902", "0200", "22F190", "0A", "010C0D"])
+@pytest.mark.parametrize(
+    "req", ["0110", "0143", "0902", "0200", "0A", "010C0D", "22F0", "22F00101", "22"]
+)
 def test_unsupported_requests_have_no_data(req: str, base: Snapshot) -> None:
     assert ask(req, base) == ["NO DATA"]
 
@@ -345,6 +363,47 @@ def test_mode04_clears_codes_but_not_the_fault() -> None:
     assert after.ecu.dtcs_stored == (diagnostics.P0108,) and after.ecu.mil_on
 
 
+# --- Mode 22 extended data ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("req", "fields", "expected"),
+    [
+        ("22F001", {"ethanol_frac": 0.0}, "62 F0 01 00"),
+        ("22F001", {"ethanol_frac": 0.274}, "62 F0 01 1B"),  # 27 %
+        ("22F001", {"ethanol_frac": 1.0}, "62 F0 01 64"),  # 100 %
+        ("22F002", {"iac_steps": 0}, "62 F0 02 00 00"),
+        ("22F002", {"iac_steps": 300}, "62 F0 02 01 2C"),
+        ("22F003", {"injection_ms": 0.0}, "62 F0 03 00 00"),
+        ("22F003", {"injection_ms": 3.27}, "62 F0 03 01 47"),  # 327
+        ("22F003", {"injection_ms": 1000.0}, "62 F0 03 FF FF"),  # clamps
+        ("22F004", {}, "62 F0 04 00"),
+        ("22F004", {"fan_low": True}, "62 F0 04 01"),
+        ("22F004", {"fan_high": True}, "62 F0 04 02"),
+        ("22F004", {"ac_compressor": True}, "62 F0 04 04"),
+        ("22F004", {"cold_start": True}, "62 F0 04 08"),
+        ("22F004", {"fan_low": True, "fan_high": True, "cold_start": True}, "62 F0 04 0B"),
+        ("22F000", {}, "7F 22 31"),
+        ("22F005", {}, "7F 22 31"),
+        ("22F190", {}, "7F 22 31"),
+    ],
+)
+def test_mode22(req: str, fields: dict[str, Any], expected: str, base: Snapshot) -> None:
+    acts: dict[str, Any] = dict.fromkeys(
+        ("fan_low", "fan_high", "ac_compressor", "cold_start"), False
+    )
+    acts.update((k, fields.pop(k)) for k in [*acts, "iac_steps"] if k in fields)
+    s = snap(base, actuators=dataclasses.replace(base.ecu.actuators, **acts), **fields)
+    assert ask(req, s) == [expected]
+
+
+def test_mode22_headers_and_spaces(base: Snapshot) -> None:
+    s = snap(base, ethanol_frac=0.5)
+    assert ask("22 F0 01", s, Settings(echo=False, headers=True)) == ["7E8 04 62 F0 01 32"]
+    assert ask("22F001", s, Settings(echo=False, spaces=False)) == ["62F00132"]
+    assert ask("22F0FF", s, Settings(echo=False, headers=True)) == ["7E8 03 7F 22 31"]
+
+
 # --- TCP end to end ----------------------------------------------------------------------
 
 
@@ -387,6 +446,18 @@ def test_session(bridge: ObdBridge) -> None:
         data = bytes.fromhex(rpm_line)
         assert data[:2] == b"\x41\x0c"
         assert 700 < int.from_bytes(data[2:]) / 4 < 1000
+        ltft = bytes.fromhex(talk(sock, b"0107\r").split("\r")[0])
+        assert ltft[:2] == b"\x41\x07"
+        o2b = bytes.fromhex(talk(sock, b"0115\r").split("\r")[0])
+        assert o2b[:2] == b"\x41\x15" and o2b[3] == 0xFF
+        eth = bytes.fromhex(talk(sock, b"22F001\r").split("\r")[0])
+        assert eth == b"\x62\xf0\x01\x00"  # gasoline tank, nothing learned
+        iac = bytes.fromhex(talk(sock, b"22F002\r").split("\r")[0])
+        assert iac[:3] == b"\x62\xf0\x02" and len(iac) == 5
+        pw = bytes.fromhex(talk(sock, b"22F003\r").split("\r")[0])
+        assert pw[:3] == b"\x62\xf0\x03" and 0.5 < int.from_bytes(pw[3:]) / 100 < 10
+        assert talk(sock, b"22F004\r").startswith("62 F0 04 ")
+        assert talk(sock, b"22F0AA\r") == "7F 22 31\r\r>"
         assert talk(sock, b"03\n") == "43 00\r\r>"  # LF also ends a line
         assert talk(sock, b"04\r") == "44\r\r>"
         assert talk(sock, b"AT\xffI\r\n") == "ELM327 v1.5\r\r>"  # non-ASCII byte ignored

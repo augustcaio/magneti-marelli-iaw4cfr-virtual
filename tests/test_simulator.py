@@ -6,6 +6,7 @@ import pytest
 
 from iaw4cfr import actuators as act
 from iaw4cfr import ecu
+from iaw4cfr import simulator as sim
 from iaw4cfr.diagnostics import P0108, P0118, P0513
 from iaw4cfr.ecu import EngineMode as M
 from iaw4cfr.simulator import DT_S, SCENARIOS, Fault, Phase, Snapshot, Vehicle, run
@@ -167,3 +168,33 @@ def test_fault_is_scoped_to_its_phase() -> None:
 def test_unknown_sensor_rejected() -> None:
     with pytest.raises(ValueError, match="sensor"):
         Vehicle().inject_fault("oil", Fault.OPEN)
+
+
+def test_postcat_sensor_warm_idle_is_steady_and_rich_of_switch() -> None:
+    v = Vehicle()
+    v.warm()
+    trace = list(run(v, (Phase(0.5), Phase(1.5, starter=True), Phase(20.0))))
+    tail = [s.lambda2_v for s in trace[-500:]]
+    assert all(0.6 <= x <= 0.7 for x in tail)
+    assert max(tail) - min(tail) < 0.02  # small ripple: the cat damps sensor 1 switching
+    s1 = [s.lambda_v for s in trace[-500:]]
+    assert max(s1) - min(s1) > 0.5  # while sensor 1 keeps switching rich/lean
+
+
+def test_postcat_sensor_low_when_cold_or_off() -> None:
+    _, trace = play("partida")  # cold start: cat below light-off the whole run
+    assert all(s.lambda2_v < 0.1 for s in trace)
+    v = Vehicle()
+    v.warm()
+    hot = list(run(v, (Phase(0.5), Phase(1.5, starter=True), Phase(10.0), Phase(15.0, False))))
+    assert hot[-1].lambda2_v < 0.1  # key off: no exhaust gas, decays to lean
+
+
+def test_postcat_lag_is_first_order() -> None:
+    v = Vehicle()
+    v.warm()
+    trace = list(run(v, (Phase(0.5), Phase(1.5, starter=True), Phase(3.0))))
+    # From combustion onset, ~63 % of the step after one time constant (exhaust delay aside).
+    firing = next(i for i, s in enumerate(trace) if s.lambda_v > 0.1)
+    after_tau = trace[firing + round(sim.POSTCAT_TAU_S / DT_S)].lambda2_v
+    assert 0.55 * sim.POSTCAT_V < after_tau < 0.75 * sim.POSTCAT_V

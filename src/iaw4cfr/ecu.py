@@ -94,6 +94,8 @@ class EcuOutputs:
     advance_deg: float  # deg BTDC
     lambda_target: float
     fuel_trim: float
+    # Slow part of fuel_trim (PI integral); flex learning drifts it back to 1.0.
+    long_term_trim: float
     ethanol_frac: float  # learned blend, 0 gasoline .. 1 hydrated ethanol
     actuators: actuators.ActuatorCommands
     immo_challenge: bytes | None  # sent on the transceiver line, pins 4/13 (p. 188)
@@ -277,6 +279,7 @@ class Ecu:
             advance_deg=advance,
             lambda_target=lambda_target,
             fuel_trim=self.loop.trim,
+            long_term_trim=1.0 + self.loop.integral,
             ethanol_frac=self.ethanol_frac,
             actuators=commands,
             immo_challenge=challenge,
