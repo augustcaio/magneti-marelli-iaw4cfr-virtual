@@ -169,7 +169,7 @@ def test_flex_tank_switch_absorbed_by_learning_raises_nothing() -> None:
         rig.warm()
         rig.start()
         rig.run(fi.LAMBDA_SENSOR_WARMUP_S + 5.0)
-        rig.tank_ethanol = tank_to
+        rig.refuel(tank_to)
         trace = rig.run(FLEX_SETTLE_S)
         if tank_to == 1.0:  # gasoline -> ethanol pins the trim lean for a while
             assert any(out.fuel_trim >= 1.0 + fi.TRIM_LIMIT for _, out in trace)

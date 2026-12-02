@@ -105,7 +105,10 @@ def circuit_checks(volts: float, *, low: str, high: str) -> dict[str, bool]:
 
 
 def lambda_checks(lambda_v: float, trim: float) -> dict[str, bool]:
-    """Checks that only make sense with the lambda loop closed; skip them otherwise."""
+    """Checks that only make sense with the lambda loop closed; skip them otherwise.
+
+    ``trim`` is the total fuel correction, short-term x long-term.
+    """
     lo, hi = LAMBDA_STUCK_V
     return {
         P0134: lo <= lambda_v <= hi,

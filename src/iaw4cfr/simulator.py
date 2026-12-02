@@ -8,6 +8,7 @@ challenges come from a seeded RNG.
 """
 
 import dataclasses
+import math
 import random
 from collections import deque
 from collections.abc import Iterator, Mapping
@@ -46,6 +47,8 @@ class Snapshot:
     engine: engine.EngineState
     ecu: ecu.EcuOutputs
     lambda_v: float  # O2 sensor volts sent to the ECU this step (before its ADC)
+    # Downstream O2 volts (assumed sensor, see engine.CAT_STORAGE_TAU_S); not used by the ECU.
+    lambda2_v: float = math.nan  # NaN = not modeled, reported as NO DATA
 
 
 class Vehicle:
@@ -73,10 +76,12 @@ class Vehicle:
         self.starter = False
         self.throttle_pct = 0.0
         self.ac_on = False
+        self.refuel = False  # one-step pulse to the ECU, cleared by ``step``
         self.fault: tuple[str, Fault] | None = None
         # (release time, lambda) pairs in flight from the port to the sensor.
         self._exhaust: deque[tuple[float, float]] = deque()
         self._lambda_at_sensor = engine.LAMBDA_NO_COMBUSTION
+        self._lambda_post_cat = engine.LAMBDA_NO_COMBUSTION  # catalyst-filtered lambda
         self._last: ecu.EcuOutputs | None = None
 
     def warm(self) -> None:
@@ -110,6 +115,10 @@ class Vehicle:
         challenge = last.immo_challenge if last is not None else None
         response = None
         lambda_v = engine.lambda_voltage(self._lambda_at_sensor, sensor_ready=True)
+        self._lambda_post_cat += (self._lambda_at_sensor - self._lambda_post_cat) * min(
+            1.0, dt_s / engine.CAT_STORAGE_TAU_S
+        )
+        refuel, self.refuel = self.refuel, False
         if self.key_on and challenge is not None:
             response = (self.key.key_id, self.key.respond(challenge))
         out = self.ecu.step(
@@ -126,6 +135,7 @@ class Vehicle:
                 ac_request=self.ac_on,
                 immo_response=response,
                 battery_v=s.battery_v,
+                refuel=refuel,
             ),
         )
         # The starter relay only pulls in with the key on and R06 not inhibiting.
@@ -141,7 +151,7 @@ class Vehicle:
             ac_load=out.actuators.ac_compressor,
         )
         self._last = out
-        return Snapshot(state, out, lambda_v)
+        return Snapshot(state, out, lambda_v, engine.post_cat_voltage(self._lambda_post_cat))
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +212,7 @@ def run(
         if p.tank_ethanol is not None:
             fi.stoich_afr(p.tank_ethanol)  # validates the range
             vehicle.tank_ethanol = p.tank_ethanol
+            vehicle.refuel = True  # the ECU's cue to relearn the blend
         if p.fault is None:
             vehicle.clear_fault()
         else:

@@ -159,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
         "obd",
         help="adaptador ELM327 virtual via TCP para apps OBD-II (RealDash, Torque)",
         description="Simula o veículo em tempo real e responde como um adaptador ELM327 v1.5 "
-        "Wi-Fi (comandos AT e modos OBD-II 01, 03 e 04). No emulador Android use o "
+        "Wi-Fi (comandos AT e modos OBD-II 01, 03, 04 e 22). No emulador Android use o "
         "endereço 10.0.2.2.",
     )
     obd.add_argument(

@@ -2,17 +2,39 @@
 
 Two layers:
 - ``handle``: pure command handler. One line in, the adapter's reply out (echo, data lines,
-  ``>`` prompt). AT commands plus SAE J1979 modes 01/03/04, answered as one ECU on
-  ISO 15765-4 CAN 11-bit 500 kbit/s (protocol 6, response header ``7E8``).
+  ``>`` prompt). AT commands plus SAE J1979 modes 01/03/04 and mode 22 (below), answered
+  as one ECU on ISO 15765-4 CAN 11-bit 500 kbit/s (protocol 6, response header ``7E8``).
 - ``ObdBridge``: a ``Vehicle`` stepped in a background thread paced to the wall clock, and a
   threaded TCP server feeding each client line through ``handle``.
 
-Limits, on purpose: one PID per mode 01 request, no mode 02/09/22 (``NO DATA``), a bare CR
+Limits, on purpose: one PID per mode 01 request, no mode 02/09 (``NO DATA``), a bare CR
 does not repeat the last command, CAN multi-frame replies are shown without padding bytes.
 Common v1.5 setup commands (ATAT1, ATSTxx, ATCAF1, ...) are validated and answered ``OK`` but
 change nothing, since the bus is virtual. Only requests to header ``7DF`` (functional) or
 ``7E0`` (ECU #1) are answered (other ``ATSH`` headers get ``NO DATA``) and the reply always
 comes from ``7E8``. ``ATDPN`` says ``A6`` after ``ATSP0``/``ATSPAn`` (auto), otherwise ``6``.
+
+Mode 22 (ReadDataByIdentifier, ISO 14229-1): DIDs próprios do simulador, não Ford. The real
+Ford/Marelli DIDs are not public; these sit in the vehicle-manufacturer-specific range
+0x2000-0x20FF (never 0xF400-0xF5FF, reserved for standardized OBD data). Request
+``22 HH LL`` (exactly one DID), reply ``62 HH LL <data>``; unknown DID -> ``7F 22 31``
+(requestOutOfRange), wrong length or non-hex -> ``7F 22 13`` (incorrect length/format).
+
+====== ======================== ============================================ ==========
+DID    Name                     Encoding                                     Unit
+====== ======================== ============================================ ==========
+0x2001 learned ethanol          A * 100 / 255                                %
+0x2002 injection pulse          (256A + B) * 0.01                            ms
+0x2003 IAC position             256A + B                                     steps
+0x2004 actuator status          bit0 pump, 1 fan low, 2 fan high, 3 A/C,     bitfield
+                                4 purge active, 5 cold-start relay,
+                                6 lambda heater, 7 starter inhibit
+0x2005 immobilizer status       0 not fitted, 1 waiting, 2 authorized,       enum
+                                3 denied, 4 lockout (never challenge/MAC/ID)
+0x2006 lambda target            (256A + B) / 32768                           lambda
+0x2007 engine mode              0 off, 1 stopped, 2 crank, 3 idle, 4 run,    enum
+                                5 overrun cut, 6 rev limit
+====== ======================== ============================================ ==========
 """
 
 import itertools
@@ -28,6 +50,8 @@ from dataclasses import dataclass, replace
 from types import TracebackType
 from typing import Final, Self
 
+from iaw4cfr.ecu import EngineMode
+from iaw4cfr.immobilizer import ImmoStatus
 from iaw4cfr.simulator import BARO_KPA, DT_S, Phase, Snapshot, Vehicle, run
 
 logger = logging.getLogger(__name__)
@@ -71,9 +95,13 @@ def _byte(value: float, hi: int = 0xFF) -> int:
     return round(max(0.0, min(float(hi), value)))
 
 
-def _stft(s: Snapshot) -> int:
+def _trim(multiplier: float) -> int:
     """J1979 trim byte: (A - 128) * 100 / 128 %."""
-    return _byte((s.ecu.fuel_trim - 1.0) * 128.0 + 128.0)
+    return _byte((multiplier - 1.0) * 128.0 + 128.0)
+
+
+def _stft(s: Snapshot) -> int:
+    return _trim(s.ecu.fuel_trim)
 
 
 def _pid01(s: Snapshot) -> bytes:
@@ -96,13 +124,17 @@ PIDS: Final[dict[int, Callable[[Snapshot], bytes]]] = {
     0x04: lambda s: bytes((_byte(s.ecu.map_kpa / BARO_KPA * 255.0),)),
     0x05: lambda s: bytes((_byte(s.ecu.coolant_c + 40.0),)),  # A - 40 °C
     0x06: lambda s: bytes((_stft(s),)),
+    0x07: lambda s: bytes((_trim(s.ecu.long_term_trim),)),  # never derived from ethanol
     0x0B: lambda s: bytes((_byte(s.ecu.map_kpa),)),  # A kPa
     0x0C: lambda s: _u16(s.ecu.rpm * 4.0),  # (256A + B) / 4 rpm
     0x0D: lambda s: bytes((_byte(s.engine.vehicle_speed_kmh),)),  # A km/h
     0x0E: lambda s: bytes((_byte((s.ecu.advance_deg + 64.0) * 2.0),)),  # A / 2 - 64 °
     0x0F: lambda s: bytes((_byte(s.ecu.air_temp_c + 40.0),)),  # A - 40 °C
     0x11: lambda s: bytes((_byte(s.ecu.throttle_pct * 255.0 / 100.0),)),  # A * 100 / 255 %
+    0x13: lambda s: b"\x03",  # O2 sensors present: bank 1 sensors 1 and 2
     0x14: lambda s: bytes((_byte(s.lambda_v / 0.005), _stft(s))),  # A * 0.005 V, B trim
+    # B = 0xFF: no trim uses this sensor (J1979). Downstream sensor is assumed, see engine.
+    0x15: lambda s: bytes((_byte(s.lambda2_v / 0.005), 0xFF)),
     0x42: lambda s: _u16(s.ecu.battery_v * 1000.0),  # (256A + B) / 1000 V
 }
 # A bitmap PID (0x20, 0x40, ...) is itself supported when some PID lies beyond it.
@@ -117,6 +149,46 @@ def bitmap(base: int) -> bytes:
             bits |= 1 << (base + 0x20 - pid)
     return bits.to_bytes(4, "big")
 
+
+ENGINE_MODE_CODES: Final = {m: i for i, m in enumerate(EngineMode)}  # 0x2007, see table
+IMMO_CODES: Final = {ImmoStatus.WAITING: 1, ImmoStatus.AUTHORIZED: 2, ImmoStatus.DENIED: 3}
+IMMO_LOCKOUT: Final = 4
+
+
+def _immo(s: Snapshot) -> bytes:
+    """0x2005: status only; the challenge, MAC and key IDs never leave the ECU."""
+    if s.ecu.immo_status is None:
+        return b"\x00"
+    return bytes((IMMO_LOCKOUT if s.ecu.immo_locked_out else IMMO_CODES[s.ecu.immo_status],))
+
+
+def _actuator_bits(s: Snapshot) -> bytes:
+    a = s.ecu.actuators
+    flags = (
+        a.main_relay,  # also runs the fuel pump (R11)
+        a.fan_low,
+        a.fan_high,
+        a.ac_compressor,
+        a.purge_pct > 0.0,
+        a.cold_start,
+        a.lambda_heater,
+        a.starter_inhibit,
+    )
+    return bytes((sum(on << i for i, on in enumerate(flags)),))
+
+
+# Mode 22 DID -> data bytes; simulator-specific, not Ford (see the module docstring table).
+DIDS: Final[dict[int, Callable[[Snapshot], bytes]]] = {
+    0x2001: lambda s: bytes((_byte(s.ecu.ethanol_frac * 255.0),)),
+    0x2002: lambda s: _u16(s.ecu.injection_ms * 100.0),
+    0x2003: lambda s: _u16(s.ecu.actuators.iac_steps),
+    0x2004: _actuator_bits,
+    0x2005: _immo,
+    0x2006: lambda s: _u16(s.ecu.lambda_target * 32768.0),
+    0x2007: lambda s: bytes((ENGINE_MODE_CODES[s.ecu.mode],)),
+}
+NRC_OUT_OF_RANGE: Final = b"\x7f\x22\x31"  # requestOutOfRange
+NRC_BAD_FORMAT: Final = b"\x7f\x22\x13"  # incorrectMessageLengthOrInvalidFormat
 
 DTC_LETTERS: Final = "PCBU"
 _HEX: Final = frozenset("0123456789ABCDEF")
@@ -154,6 +226,16 @@ def _obd(request: bytes, snap: Snapshot, clear_dtcs: Callable[[], None]) -> byte
     elif mode == 0x04 and not rest:
         clear_dtcs()
         return b"\x44"
+    elif mode == 0x22:
+        if len(rest) != 2:
+            return NRC_BAD_FORMAT
+        did = int.from_bytes(rest, "big")
+        if did not in DIDS:
+            return NRC_OUT_OF_RANGE
+        try:
+            return b"\x62" + rest + DIDS[did](snap)
+        except ValueError:  # NaN from the model, as mode 01
+            return None
     return None
 
 
@@ -239,6 +321,8 @@ def handle(
         if s.header in CAN_REQUEST_IDS:
             data = _obd(bytes.fromhex(cmd), snap, clear_dtcs)
         lines = ["NO DATA"] if data is None else _frames(data, s)
+    elif cmd.startswith("22") and s.header in CAN_REQUEST_IDS:
+        lines = _frames(NRC_BAD_FORMAT, s)  # non-hex DID: the ECU's NRC, not the adapter "?"
     else:
         lines = ["?"]
     eol = "\r\n" if s.linefeeds else "\r"
