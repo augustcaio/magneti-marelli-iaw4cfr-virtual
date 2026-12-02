@@ -9,3 +9,6 @@ dist/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Third-party copyrighted reference (Ciclo Diag vol. 13): local only, never versioned
+docs/*.pdf
