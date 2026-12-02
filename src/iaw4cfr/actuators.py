@@ -59,6 +59,7 @@ IAC_PHASES: Final = (
     (False, True, True, False),  # A- B-
     (True, False, True, False),  # A+ B-
 )
+IAC_OFF: Final = (False, False, False, False)  # key off: both coils de-energized
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +71,7 @@ class ActuatorCommands:
     coil_dwell_ms: tuple[float, float]  # per COIL_PAIRS entry, 0 without combustion
     coil_advance_deg: tuple[float, float]  # deg BTDC per pair; wasted spark shares it
     iac_steps: int  # target position, 0 closed .. IAC_MAX_STEPS
-    iac_phase: tuple[bool, bool, bool, bool]  # coil levels on stepper pins 1..4
+    iac_phase: tuple[bool, bool, bool, bool]  # coil levels on pins 1..4, all off at key off
     main_relay: bool  # also runs the fuel pump (R11)
     starter_inhibit: bool  # shortcut: energized = cranking blocked; confirm R06 polarity
     cold_start: bool
@@ -159,7 +160,7 @@ def actuator_step(
         and hysteresis(state.fan_high, coolant_c, on=FAN_HIGH_ON_C, off=FAN_HIGH_OFF_C),
         iac_steps=min(max(iac, 0.0), float(IAC_MAX_STEPS)),
     )
-    # Key off forces every flag false; the stepper still reports its parked position.
+    # Key off forces every output off; the stepper keeps its parked position, coils dead.
     running = running and ignition_on
     cranking = cranking and ignition_on
     combustion = combustion and ignition_on
@@ -173,7 +174,7 @@ def actuator_step(
         coil_dwell_ms=(dwell_ms, dwell_ms),
         coil_advance_deg=(advance_deg, advance_deg),
         iac_steps=steps,
-        iac_phase=iac_phase(steps),
+        iac_phase=iac_phase(steps) if ignition_on else IAC_OFF,
         # Safety: after the prime the pump runs only while the engine turns.
         main_relay=cranking or running or state.prime_left_s > 0.0,
         starter_inhibit=ignition_on and (running or not start_allowed),

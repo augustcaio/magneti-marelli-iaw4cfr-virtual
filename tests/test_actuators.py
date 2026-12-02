@@ -180,7 +180,21 @@ def test_iac_integrates_rpm_error_in_idle_and_parks_at_key_off() -> None:
     assert s.iac_steps == 0.0  # clamped
     _, parked = step(s, ignition_on=False)
     assert parked.iac_steps == act.IAC_PARK_STEPS
-    assert parked.iac_phase == act.iac_phase(act.IAC_PARK_STEPS)
+    assert parked.iac_phase == act.IAC_OFF
+    _, resumed = step(s)
+    assert resumed.iac_phase == act.iac_phase(act.IAC_PARK_STEPS)  # resumes from park
+
+
+def test_key_off_drives_no_output_pin() -> None:
+    cold = step(ignition_on=False)[1].by_pin()
+    assert not any(cold.values()), cold
+    s, _ = step(**IDLE, combustion=True, closed_loop=True, coolant_c=110.0, ac_request=True)
+    s, off = step(s, ignition_on=False)
+    assert not any(off.by_pin().values()), off.by_pin()
+    assert s.iac_steps == act.IAC_PARK_STEPS
+    eng = engine.Engine(ambient_c=25.0, baro_kpa=100.0)
+    cold_ecu = run(eng, ecu.Ecu(), DT, ignition_on=False)[-1].actuators.by_pin()
+    assert not any(cold_ecu.values()), cold_ecu
 
 
 def test_dt_validation() -> None:
@@ -256,7 +270,7 @@ def test_closed_loop_commands_crank_idle_run_keyoff() -> None:
 
     off = run(eng, unit, 3.0, ignition_on=False)
     by_pin = off[-1].actuators.by_pin()
-    assert all(not v for n, v in by_pin.items() if n not in act.IAC_PINS)
+    assert not any(by_pin.values()), by_pin
     assert off[-1].actuators.iac_steps == act.IAC_PARK_STEPS
 
 
