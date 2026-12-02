@@ -14,8 +14,8 @@ que não compartilham arquivos com a `main`.
 | `feat/sensors` | Modelos elétricos dos sensores analógicos (NTC ar/água, pressão absoluta, tabela da borboleta) e conversão AD | incorporada na `dev` (#2) |
 | `feat/engine-model` | Modelo simplificado do Rocam 1.0 com relógio simulado; gera os sinais de rotação/PMS, sonda lambda, detonação e velocidade | incorporada na `dev` (#3) |
 | `feat/ecu-core` | Laço principal, condicionamento das entradas e estados do motor (desligado, partida, marcha lenta, carga, corte) | incorporada na `dev` (#4) |
-| `feat/fuel-ignition` | Tempo de injeção, avanço de ignição e adaptação flex pela sonda lambda | em desenvolvimento |
-| `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | planejada |
+| `feat/fuel-ignition` | Tempo de injeção, avanço de ignição e adaptação flex pela sonda lambda | incorporada na `dev` (#5) |
+| `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | em desenvolvimento |
 | `feat/immobilizer` | Emulação lógica do imobilizador (transponder) liberando a partida | planejada |
 | `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | planejada |
 | `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | planejada |
