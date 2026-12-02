@@ -3,9 +3,9 @@
 import pytest
 
 from iaw4cfr import ecu
-from iaw4cfr.diagnostics import P0108, P0513
+from iaw4cfr.diagnostics import P0108, P0118, P0513
 from iaw4cfr.ecu import EngineMode as M
-from iaw4cfr.simulator import SCENARIOS, Fault, Snapshot, Vehicle, run
+from iaw4cfr.simulator import DT_S, SCENARIOS, Fault, Phase, Snapshot, Vehicle, run
 
 
 def play(name: str, seed: int = 0) -> tuple[Vehicle, list[Snapshot]]:
@@ -86,6 +86,22 @@ def test_fault_overrides_sensor_volts(fault: Fault) -> None:
     assert ecu.SENSOR_COOLANT in out.sensor_faults
     v.clear_fault()
     assert ecu.SENSOR_COOLANT not in v.step().ecu.sensor_faults
+
+
+def test_fault_is_scoped_to_its_phase() -> None:
+    v = Vehicle()
+    v.warm()
+    phases = (
+        Phase(0.5),
+        Phase(1.5, starter=True),
+        Phase(3.0, fault=(ecu.SENSOR_COOLANT, Fault.OPEN)),
+        Phase(5.0),
+    )
+    trace = list(run(v, phases))
+    assert P0118 in trace[round(5.0 / DT_S) - 1].ecu.dtcs_active
+    assert v.fault is None
+    assert P0118 not in trace[-1].ecu.dtcs_active
+    assert P0118 in trace[-1].ecu.dtcs_stored
 
 
 def test_unknown_sensor_rejected() -> None:
