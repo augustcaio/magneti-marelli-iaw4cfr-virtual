@@ -4,7 +4,8 @@ Reads raw signals as the ECU sees them (volts, Hz, key line), converts them to p
 values, decides whether fuel and spark are granted and computes them (see
 ``iaw4cfr.fuel_ignition``). Deterministic: state changes only through ``Ecu.step``.
 Pin-level output commands come from ``iaw4cfr.actuators``; the key check from
-``iaw4cfr.immobilizer``. Electrical drive timing and DTCs are not modeled here.
+``iaw4cfr.immobilizer``; DTCs and MIL from ``iaw4cfr.diagnostics``. Electrical drive
+timing is not modeled here.
 """
 
 import logging
@@ -13,7 +14,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
-from iaw4cfr import actuators, engine, fuel_ignition, sensors
+from iaw4cfr import actuators, diagnostics, engine, fuel_ignition, sensors
+from iaw4cfr.diagnostics import FreezeFrame
 from iaw4cfr.immobilizer import Immobilizer, ImmoStatus
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,9 @@ class EcuOutputs:
     actuators: actuators.ActuatorCommands
     immo_challenge: bytes | None  # sent on the transceiver line, pins 4/13 (p. 188)
     immo_authorized: bool
+    dtcs_active: tuple[str, ...]  # confirmed and not healed
+    dtcs_stored: tuple[str, ...]  # confirmed since the last clear, in order
+    mil_on: bool  # flag only: real MIL path unconfirmed, see iaw4cfr.diagnostics
 
 
 def quantize(volts: float) -> float:
@@ -146,26 +151,56 @@ class Ecu:
         self.run_time_s = 0.0  # since start; stands in for lambda sensor heating
         self.outputs = actuators.ActuatorState()
         self.immobilizer = immobilizer
+        self.time_s = 0.0  # since power-up, stamps freeze frames
+        self.diagnostics = diagnostics.Diagnostics()
 
     def step(self, dt_s: float, inputs: EcuInputs) -> EcuOutputs:
         if not dt_s > 0.0:
             raise ValueError(f"dt_s={dt_s} must be > 0")
+        self.time_s += dt_s
         faults: set[str] = set()
+        checks: dict[str, bool] = {}
 
-        def read(name: str, volts: float, inverse: Callable[[float], float], limp: float) -> float:
+        def read(
+            name: str,
+            volts: float,
+            inverse: Callable[[float], float],
+            limp: float,
+            codes: tuple[str, str],
+        ) -> float:
+            v = quantize(volts)
+            circuit = diagnostics.circuit_checks(v, low=codes[0], high=codes[1])
+            checks.update(circuit)
+            if any(circuit.values()):  # e.g. MAP open: 5.0 V still inverts inside tolerance
+                faults.add(name)
+                return limp
             try:
-                return inverse(quantize(volts))
+                return inverse(v)
             except ValueError:
                 faults.add(name)
                 return limp
 
         coolant_c = read(
-            SENSOR_COOLANT, inputs.coolant_v, sensors.coolant_temp_from_voltage, LIMP_COOLANT_C
+            SENSOR_COOLANT,
+            inputs.coolant_v,
+            sensors.coolant_temp_from_voltage,
+            LIMP_COOLANT_C,
+            (diagnostics.P0117, diagnostics.P0118),
         )
         air_temp_c = read(
-            SENSOR_AIR_TEMP, inputs.air_temp_v, sensors.air_temp_from_voltage, LIMP_AIR_TEMP_C
+            SENSOR_AIR_TEMP,
+            inputs.air_temp_v,
+            sensors.air_temp_from_voltage,
+            LIMP_AIR_TEMP_C,
+            (diagnostics.P0112, diagnostics.P0113),
         )
-        map_kpa = read(SENSOR_MAP, inputs.map_v, sensors.map_pressure_kpa, LIMP_MAP_KPA)
+        map_kpa = read(
+            SENSOR_MAP,
+            inputs.map_v,
+            sensors.map_pressure_kpa,
+            LIMP_MAP_KPA,
+            (diagnostics.P0107, diagnostics.P0108),
+        )
         rpm = inputs.ckp_frequency_hz * engine.SECONDS_PER_MINUTE / engine.CKP_TEETH
 
         self.mode = next_mode(
@@ -177,8 +212,9 @@ class Ecu:
         self.run_time_s = 0.0 if stopped else self.run_time_s + dt_s
 
         active = closed_loop_active(self.mode, coolant_c=coolant_c, run_time_s=self.run_time_s)
+        lambda_v = quantize(inputs.lambda_v)
         self.loop = fuel_ignition.lambda_loop_step(
-            self.loop, lambda_v=quantize(inputs.lambda_v), dt_s=dt_s, active=active
+            self.loop, lambda_v=lambda_v, dt_s=dt_s, active=active
         )
         if active:
             self.ethanol_frac = fuel_ignition.learn_ethanol(
@@ -216,6 +252,13 @@ class Ecu:
             ac_request=inputs.ac_request,
             start_allowed=authorized,
         )
+        if active:
+            checks.update(diagnostics.lambda_checks(lambda_v, self.loop.trim))
+        if self.immobilizer is not None and self.immobilizer.status is not ImmoStatus.WAITING:
+            checks[diagnostics.P0513] = self.immobilizer.status is ImmoStatus.DENIED
+        if inputs.ignition_on:  # key off: ECU unpowered, nothing is tested
+            frame = FreezeFrame(rpm, coolant_c, map_kpa, air_temp_c, self.mode.value, self.time_s)
+            self.diagnostics.step(dt_s, checks, frame)
         return EcuOutputs(
             mode=self.mode,
             rpm=rpm,
@@ -233,7 +276,17 @@ class Ecu:
             actuators=commands,
             immo_challenge=challenge,
             immo_authorized=authorized,
+            dtcs_active=self.diagnostics.active,
+            dtcs_stored=self.diagnostics.stored,
+            mil_on=self.diagnostics.mil_on,
         )
+
+    def freeze_frame(self, code: str) -> FreezeFrame | None:
+        return self.diagnostics.freeze_frame(code)
+
+    def clear_dtcs(self) -> None:
+        """Scan-tool style clear of active and stored codes and their freeze frames."""
+        self.diagnostics.clear()
 
     def _immo_step(self, dt_s: float, inputs: EcuInputs) -> tuple[bool, bytes | None]:
         """(authorized, challenge on the line); any error here fails closed."""
