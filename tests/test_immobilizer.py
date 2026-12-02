@@ -1,6 +1,8 @@
 """Immobilizer emulation (generic HMAC-SHA256) and its wiring into the Ecu."""
 
+import logging
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 
@@ -12,6 +14,15 @@ from iaw4cfr.immobilizer import ImmoStatus as S
 DT = 0.01
 KEY = im.Transponder(b"key-1", b"S" * 32)
 ROGUE = im.Transponder(b"key-1", b"X" * 32)  # right id, wrong secret
+
+# Garbage on the line, typed Any on purpose: the immobilizer must not trust its input type.
+MALFORMED: dict[str, Any] = {
+    "not_tuple": b"key-1" + b"\0" * 32,
+    "three_items": (KEY.key_id, b"\0" * 32, b"x"),
+    "unhashable_id": (bytearray(KEY.key_id), b"\0" * 32),
+    "str_mac_paired": (KEY.key_id, "\0" * 32),
+    "str_mac_unpaired": (b"unknown", "\0" * 32),
+}
 
 
 def counter_source() -> Callable[[int], bytes]:
@@ -68,6 +79,19 @@ def test_bad_response_denied(make_response: Callable[[bytes], tuple[bytes, bytes
     assert immo.step(DT, ignition_on=True, response=(KEY.key_id, KEY.respond(c))) is S.DENIED
 
 
+@pytest.mark.parametrize("bad", MALFORMED.values(), ids=MALFORMED.keys())
+def test_malformed_response_counts_and_consumes_challenge(bad: Any) -> None:
+    immo = make_immo()
+    for _ in range(im.MAX_FAILURES - 1):
+        c = key_on(immo)
+        assert immo.step(DT, ignition_on=True, response=bad) is S.DENIED
+        assert immo.challenge is None
+        assert immo.step(DT, ignition_on=True, response=(KEY.key_id, KEY.respond(c))) is S.DENIED
+    assert not immo.locked_out
+    assert attempt(immo, bad) is S.DENIED
+    assert immo.locked_out
+
+
 def test_timeout_denied_and_late_answer_ignored() -> None:
     immo = make_immo()
     c = key_on(immo)
@@ -116,6 +140,19 @@ def test_lockout_survives_key_cycling_then_expires() -> None:
     assert immo.step(DT, ignition_on=True, response=(KEY.key_id, KEY.respond(c))) is S.AUTHORIZED
 
 
+def test_lockout_counts_down_with_key_on() -> None:
+    immo = make_immo()
+    for _ in range(im.MAX_FAILURES):
+        attempt(immo, (b"guess", b"\0" * 32))
+    immo.step(DT, ignition_on=True, response=None)  # key on mid-lockout
+    immo.step(im.LOCKOUT_S / 2, ignition_on=True, response=None)
+    assert immo.locked_out
+    immo.step(im.LOCKOUT_S / 2, ignition_on=True, response=None)
+    assert not immo.locked_out
+    c = key_on(immo)
+    assert immo.step(DT, ignition_on=True, response=(KEY.key_id, KEY.respond(c))) is S.AUTHORIZED
+
+
 def test_failures_below_limit_reset_on_success() -> None:
     immo = make_immo()
     for _ in range(im.MAX_FAILURES - 1):
@@ -145,6 +182,28 @@ def test_paired_key_limit() -> None:
 def test_bad_pairing_rejected(key_id: bytes, secret: bytes) -> None:
     with pytest.raises(ValueError):
         im.Immobilizer({key_id: secret})
+
+
+@pytest.mark.parametrize("key_id,secret", [("k", b"S" * 32), (b"k", "S" * 32)])
+def test_str_pairing_rejected(key_id: Any, secret: Any) -> None:
+    with pytest.raises(ValueError, match="must be bytes"):
+        im.Immobilizer({key_id: secret})
+
+
+def test_bytearray_secret_copied_at_pairing() -> None:
+    secret = bytearray(KEY.secret)
+    immo = im.Immobilizer({KEY.key_id: secret}, challenge_source=counter_source())
+    secret[:] = bytes(len(secret))  # zero it after pairing
+    c = key_on(immo)
+    assert immo.step(DT, ignition_on=True, response=(KEY.key_id, KEY.respond(c))) is S.AUTHORIZED
+    c = key_on(immo)
+    zero = (KEY.key_id, im.compute_mac(bytes(len(secret)), c))
+    assert immo.step(DT, ignition_on=True, response=zero) is S.DENIED
+
+
+def test_transponder_eq_hash_ignore_secret() -> None:
+    assert KEY == ROGUE
+    assert hash(KEY) == hash(ROGUE)
 
 
 def test_bad_challenge_source_raises() -> None:
@@ -252,6 +311,29 @@ def test_ecu_malformed_response_fails_closed() -> None:
     bad: tuple[bytes, bytes] = (KEY.key_id, "not-bytes")  # type: ignore[assignment]  # garbage on purpose
     out = rig.run(0.1, response=bad)
     assert not out.immo_authorized and out.actuators.starter_inhibit
+
+
+@pytest.mark.parametrize("bad", MALFORMED.values(), ids=MALFORMED.keys())
+def test_ecu_malformed_response_logs_no_error(bad: Any, caplog: pytest.LogCaptureFixture) -> None:
+    rig = Rig(make_immo())
+    with caplog.at_level(logging.DEBUG):
+        rig.run(0.01)
+        out = rig.run(0.1, response=bad)
+    assert not out.immo_authorized and out.actuators.starter_inhibit
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR or r.exc_info]
+
+
+def test_ecu_lockout_survives_key_cycling() -> None:
+    rig = Rig(make_immo())
+    for _ in range(im.MAX_FAILURES):
+        assert not rig.run(0.02, key=ROGUE).immo_authorized
+        rig.run(0.01, ignition_on=False)
+    for _ in range(3):
+        out = rig.run(0.1, key=KEY)
+        assert not out.immo_authorized and out.immo_challenge is None
+        rig.run(0.01, ignition_on=False)
+    rig.run(im.LOCKOUT_S, ignition_on=False)
+    assert rig.run(0.1, key=KEY).immo_authorized
 
 
 def test_ecu_not_fitted_always_authorized() -> None:

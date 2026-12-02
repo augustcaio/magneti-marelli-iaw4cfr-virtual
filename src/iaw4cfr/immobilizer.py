@@ -38,7 +38,7 @@ def compute_mac(secret: bytes, challenge: bytes) -> bytes:
 @dataclass(frozen=True, slots=True)
 class Transponder:
     key_id: bytes
-    secret: bytes = field(repr=False)
+    secret: bytes = field(repr=False, compare=False)  # kept out of __eq__/__hash__
 
     def respond(self, challenge: bytes) -> bytes:
         return compute_mac(self.secret, challenge)
@@ -65,16 +65,21 @@ class Immobilizer:
 
     def __init__(
         self,
-        paired: Mapping[bytes, bytes],
+        paired: Mapping[bytes, bytes | bytearray],
         challenge_source: Callable[[int], bytes] = secrets.token_bytes,
     ) -> None:
         if len(paired) > MAX_PAIRED_KEYS:
             raise ValueError(f"{len(paired)} paired keys, max is {MAX_PAIRED_KEYS}")
         for key_id, secret in paired.items():
+            if not isinstance(key_id, bytes | bytearray) or not isinstance(
+                secret, bytes | bytearray
+            ):
+                raise ValueError("paired key_id and secret must be bytes")  # no values: secret
             if not key_id or len(secret) < MIN_SECRET_BYTES:
                 # Message names the key only; the secret must never reach a log.
                 raise ValueError(f"key {key_id.hex()}: empty id or secret < {MIN_SECRET_BYTES} B")
-        self._paired = dict(paired)  # copy: callers cannot add keys later
+        # Copies: callers cannot add keys or mutate a bytearray secret after pairing.
+        self._paired = {bytes(k): bytes(s) for k, s in paired.items()}
         self._source = challenge_source
         self._status = ImmoStatus.WAITING
         self._challenge: bytes | None = None
@@ -126,8 +131,14 @@ class Immobilizer:
             self._finish(ok=self._verify(self._challenge, response))
         return self._status
 
-    def _verify(self, challenge: bytes, response: tuple[bytes, bytes]) -> bool:
+    def _verify(self, challenge: bytes, response: object) -> bool:
+        # Malformed input is a plain failure, checked before the lookup so paired and
+        # unpaired ids look the same.
+        if not isinstance(response, tuple) or len(response) != 2:
+            return False
         key_id, mac = response
+        if not isinstance(key_id, bytes) or not isinstance(mac, bytes | bytearray):
+            return False
         secret = self._paired.get(key_id)
         if secret is None:
             return False

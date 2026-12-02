@@ -243,7 +243,7 @@ class Ecu:
             status = self.immobilizer.step(
                 dt_s, ignition_on=inputs.ignition_on, response=inputs.immo_response
             )
-        except Exception:  # fail closed on anything, incl. malformed responses
+        except Exception:  # fail closed on anything; malformed responses just deny
             logger.exception("immobilizer error, start denied")
             return False, None
         return status is ImmoStatus.AUTHORIZED, self.immobilizer.challenge
