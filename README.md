@@ -26,6 +26,7 @@ que não compartilham arquivos com a `main`.
 | `feat/battery` | Tensão da bateria/alternador, leitura pela ECU e DTCs P0562/P0563 | incorporada na `dev` (#12) |
 | `feat/idle-control` | Motor reage ao corretor de marcha lenta; alvo 850 rpm, 940 rpm com A/C | incorporada na `dev` (#13) |
 | `feat/obd-bridge` | ELM327 virtual por TCP para RealDash e apps OBD-II | incorporada na `dev` (#14) |
+| `feat/obd-extended` | Sonda lambda 2 (pós-catalisador), PIDs 01 07 (LTFT) e 01 15, e modo 22 com dados da ECU (etanol, corretor, injeção, relés) | em revisão (não incorporada) |
 
 Roteiro inicial concluído: as nove features estão na `dev`. Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
@@ -50,7 +51,7 @@ Para usar a ECU virtual (na `dev`):
     .venv/bin/iaw4cfr pinos                  # tabela das vias do conector
 
 ### RealDash e apps OBD-II
-`iaw4cfr obd` emula um adaptador ELM327 v1.5 por TCP (modos 01, 03 e 04):
+`iaw4cfr obd` emula um adaptador ELM327 v1.5 por TCP (modos 01, 03, 04 e 22):
 
     .venv/bin/iaw4cfr obd                          # 127.0.0.1:35000, marcha lenta quente
     .venv/bin/iaw4cfr obd --cenario falha-sensor   # P0108 e luz de injeção no app
@@ -60,6 +61,32 @@ No RealDash: Garagem → Conexões → Adicionar → OBD2 → Wi-Fi/TCP, porta
 (RealDash no emulador Android). Para um celular real na rede, use
 `--host 0.0.0.0` **apenas em rede confiável**: como todo ELM327, não há
 autenticação e qualquer máquina da rede pode ler os dados e apagar os códigos.
+
+| Modo | Uso |
+|------|-----|
+| `01` | Dados ao vivo, um PID por pedido; `01 00` traz o mapa de PIDs suportados |
+| `03` | Códigos de falha confirmados |
+| `04` | Apaga os códigos e a luz de injeção |
+| `22` | Dados estendidos da ECU, um DID por pedido (tabela abaixo) |
+
+No modo 01, além dos PIDs da 0.2.0 (na `feat/obd-extended`):
+- `01 07`: correção de longo prazo (LTFT), igual ao integral da malha lambda; o
+  aprendizado flex puxa para 0 %.
+- `01 15`: sonda lambda 2 (pós-catalisador), A × 0,005 V, B = `FF` (sem
+  correção). Atraso de primeira ordem em torno de 0,65 V com o catalisador
+  aceso (água ≥ 60 °C); 0,05 V frio ou desligado; estabiliza em ~6 s.
+
+DIDs do modo 22 (pedido `22 F0 0x`). **Convenção deste projeto**: uma IAW 4CFR
+real não responde estes DIDs.
+
+| DID | Dado | Fórmula |
+|-----|------|---------|
+| `F001` | Teor de etanol aprendido | A % |
+| `F002` | Corretor de marcha lenta | 256A + B passos |
+| `F003` | Tempo de injeção | (256A + B) / 100 ms |
+| `F004` | Relés | bit 0 ventoinha baixa, bit 1 ventoinha alta, bit 2 embreagem do A/C, bit 3 bomba de partida a frio |
+
+DID desconhecido responde `7F 22 31`; pedido de tamanho errado, `NO DATA`.
 
 Para ativar o venv: `source .venv/bin/activate` (bash/zsh) ou
 `source .venv/bin/activate.fish` (fish). Um comando por linha.

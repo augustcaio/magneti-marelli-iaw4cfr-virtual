@@ -6,6 +6,18 @@ versionamento [SemVer](https://semver.org/lang/pt-BR/). Commits seguem
 
 ## [Unreleased]
 
+### Added
+- Sonda lambda 2 (pós-catalisador) no motor simulado: atraso de primeira ordem
+  em torno de 0,65 V com o catalisador aceso (água ≥ 60 °C), 0,05 V frio ou
+  desligado, estabiliza em ~6 s (`feat/obd-extended`).
+- PIDs `01 07` (LTFT, integral da malha lambda; o aprendizado flex puxa para
+  0 %) e `01 15` (sonda 2, A × 0,005 V, B = `FF`), com o mapa `01 00`
+  atualizado (`feat/obd-extended`).
+- Modo 22 na ponte OBD com DIDs próprios do projeto (não respondidos por uma
+  IAW 4CFR real): `F001` etanol, `F002` passos do corretor, `F003` tempo de
+  injeção, `F004` relés; DID desconhecido responde `7F 22 31` e pedido de
+  tamanho errado, `NO DATA` (`feat/obd-extended`).
+
 ## [0.2.0] - 2026-12-02
 
 Aplica o guia de um especialista externo e adiciona a ponte OBD-II.
