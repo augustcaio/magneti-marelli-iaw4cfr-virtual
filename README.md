@@ -18,9 +18,9 @@ que não compartilham arquivos com a `main`.
 | `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | incorporada na `dev` (#6) |
 | `feat/immobilizer` | Emulação lógica do imobilizador (transponder) liberando a partida | incorporada na `dev` (#7) |
 | `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | incorporada na `dev` (#8) |
-| `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | em desenvolvimento |
+| `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | incorporada na `dev` (#9) |
 
-Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
+Roteiro inicial concluído: as nove features estão na `dev`. Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
 pull request.
 
@@ -35,6 +35,12 @@ qualquer shell (bash, zsh, fish) sem ativar o venv.
     .venv/bin/ruff check .
     .venv/bin/ruff format --check .
     .venv/bin/mypy
+
+Para usar a ECU virtual (na `dev`):
+
+    .venv/bin/iaw4cfr cenarios               # lista os cenários
+    .venv/bin/iaw4cfr cenario partida        # roda um cenário com leituras ao vivo
+    .venv/bin/iaw4cfr pinos                  # tabela das vias do conector
 
 Para ativar o venv: `source .venv/bin/activate` (bash/zsh) ou
 `source .venv/bin/activate.fish` (fish). Um comando por linha.
