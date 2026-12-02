@@ -24,7 +24,7 @@ que não compartilham arquivos com a `main`.
 | `feat/calibration` | Valores de referência do Rocam 1.0 Flex (guia externo, não verificado no carro) e água que passa da termostática com ventoinha atuando | incorporada na `dev` (#11) |
 | `feat/battery` | Tensão da bateria/alternador, leitura pela ECU e DTCs P0562/P0563 | incorporada na `dev` (#12) |
 | `feat/idle-control` | Motor reage ao corretor de marcha lenta; alvo 850 rpm, 940 rpm com A/C | incorporada na `dev` (#13) |
-| `feat/obd-bridge` | ELM327 virtual por TCP para RealDash e apps OBD-II | em desenvolvimento |
+| `feat/obd-bridge` | ELM327 virtual por TCP para RealDash e apps OBD-II | incorporada na `dev` (#14) |
 
 Roteiro inicial concluído: as nove features estão na `dev`. Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
@@ -47,6 +47,18 @@ Para usar a ECU virtual (na `dev`):
     .venv/bin/iaw4cfr cenarios               # lista os cenários
     .venv/bin/iaw4cfr cenario partida        # roda um cenário com leituras ao vivo
     .venv/bin/iaw4cfr pinos                  # tabela das vias do conector
+
+### RealDash e apps OBD-II
+`iaw4cfr obd` emula um adaptador ELM327 v1.5 por TCP (modos 01, 03 e 04):
+
+    .venv/bin/iaw4cfr obd                          # 127.0.0.1:35000, marcha lenta quente
+    .venv/bin/iaw4cfr obd --cenario falha-sensor   # P0108 e luz de injeção no app
+
+No RealDash: Garagem → Conexões → Adicionar → OBD2 → Wi-Fi/TCP, porta
+`35000`, endereço `127.0.0.1` (RealDash no próprio Linux) ou `10.0.2.2`
+(RealDash no emulador Android). Para um celular real na rede, use
+`--host 0.0.0.0` **apenas em rede confiável**: como todo ELM327, não há
+autenticação e qualquer máquina da rede pode ler os dados e apagar os códigos.
 
 Para ativar o venv: `source .venv/bin/activate` (bash/zsh) ou
 `source .venv/bin/activate.fish` (fish). Um comando por linha.
