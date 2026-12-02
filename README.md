@@ -9,6 +9,7 @@ que não compartilham arquivos com a `main`.
 
 | Branch | Conteúdo | Estado |
 |--------|----------|--------|
+| `release/0.1.0` | **Versão 0.1.0** (tag `v0.1.0`): as nove features abaixo; wheel na [release](https://github.com/augustcaio/magneti-marelli-iaw4cfr-virtual/releases/tag/v0.1.0) | estável |
 | `dev` | Pacote Python `iaw4cfr` (`src/`), testes e `pyproject.toml`; reúne as features incorporadas | em desenvolvimento |
 | `feat/pinout` | Mapa das 80 vias do conector da ECU (sinal, direção, tipo) | incorporada na `dev` (#1) |
 | `feat/sensors` | Modelos elétricos dos sensores analógicos (NTC ar/água, pressão absoluta, tabela da borboleta) e conversão AD | incorporada na `dev` (#2) |
@@ -69,6 +70,9 @@ origem.
   em inglês, no imperativo (`type(scope): short description`). Tipos: `feat`,
   `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `chore`. Um único autor
   (`augustcaio`), sem trailers `Co-Authored-By`.
+
+## Changelog
+Veja [CHANGELOG.md](CHANGELOG.md).
 
 ## Licença
 MIT. Veja [LICENSE](LICENSE).
