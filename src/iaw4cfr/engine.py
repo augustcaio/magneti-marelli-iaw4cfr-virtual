@@ -35,6 +35,14 @@ RAM_AIR_KMH: Final = 40.0  # shortcut: road speed whose airflow equals the fan, 
 INTAKE_HEAT_SOAK: Final = 0.1  # shortcut: intake air gains 10% of coolant rise over ambient
 LAMBDA_NO_COMBUSTION: Final = 2.0  # shortcut: pure air is lambda=inf, capped for the model
 
+# --- Battery and alternator (all assumed) -----------------------------------------------
+# The guide cites a 13.8-14.4 V charging band from Rocam OBD-II telemetry; one level here.
+BATTERY_REST_V: Final = 12.6  # shortcut: charged lead-acid at rest, assumed
+BATTERY_CRANK_V: Final = 10.8  # shortcut: sag under starter load, assumed
+ALTERNATOR_V: Final = 14.1  # shortcut: regulator setpoint inside the 13.8-14.4 V band
+ALTERNATOR_MIN_RPM: Final = 600.0  # shortcut: charges from just under idle, assumed
+BATTERY_TAU_S: Final = 0.2  # shortcut: first-order voltage response, assumed
+
 # --- Signals (all assumed) --------------------------------------------------------------
 # Crank sensor on ECU pins 53/67.
 CKP_TEETH: Final = 36  # shortcut: 36-1 crank wheel assumed, not in source; confirm on engine
@@ -70,6 +78,7 @@ class EngineState:
     throttle_pct: float
     vehicle_speed_kmh: float
     lambda_actual: float
+    battery_v: float
 
 
 def _approach(value: float, target: float, dt_s: float, tau_s: float) -> float:
@@ -96,6 +105,7 @@ class Engine:
             throttle_pct=0.0,
             vehicle_speed_kmh=0.0,
             lambda_actual=LAMBDA_NO_COMBUSTION,
+            battery_v=BATTERY_REST_V,
         )
 
     def step(
@@ -147,6 +157,13 @@ class Engine:
         else:  # thermostat open, too little airflow: heat soak
             coolant_c = _approach(s.coolant_c, HEAT_SOAK_C, dt_s, RADIATOR_TAU_S)
 
+        if starter_on:
+            battery_target = BATTERY_CRANK_V
+        elif rpm >= ALTERNATOR_MIN_RPM:
+            battery_target = ALTERNATOR_V
+        else:
+            battery_target = BATTERY_REST_V
+
         self.state = EngineState(
             time_s=s.time_s + dt_s,
             rpm=rpm,
@@ -159,6 +176,7 @@ class Engine:
             vehicle_speed_kmh=vehicle_speed_kmh,
             # shortcut: no transport delay or mixing lag; add one if the ECU loop needs it.
             lambda_actual=lambda_cmd if firing else LAMBDA_NO_COMBUSTION,
+            battery_v=_approach(s.battery_v, battery_target, dt_s, BATTERY_TAU_S),
         )
         return self.state
 

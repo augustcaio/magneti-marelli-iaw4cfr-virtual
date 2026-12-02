@@ -233,3 +233,22 @@ def test_debounce_unit_and_bad_input() -> None:
         dg.Diagnostics().step(DT, {"P9999": True}, frame)
     with pytest.raises(ValueError, match="dt_s"):
         dg.Diagnostics().step(0.0, {}, frame)
+
+
+BATTERY_STEPS = round(dg.BATTERY_CONFIRM_S / DT) + MARGIN_STEPS
+
+
+def test_low_battery_sets_p0562_running_but_not_cranking() -> None:
+    e = ecu.Ecu()
+    out = run(e, inputs(rpm=200.0, battery_v=10.0), BATTERY_STEPS)
+    assert out.mode is M.CRANK
+    assert dg.P0562 not in out.dtcs_stored
+    out = run(e, inputs(battery_v=10.0), BATTERY_STEPS)
+    assert out.mode is M.IDLE
+    assert out.battery_v == pytest.approx(10.0, abs=0.02)
+    assert dg.P0562 in out.dtcs_active
+
+
+def test_high_battery_sets_p0563() -> None:
+    out = run(ecu.Ecu(), inputs(rpm=0.0, battery_v=16.0), BATTERY_STEPS)
+    assert out.dtcs_active == (dg.P0563,)

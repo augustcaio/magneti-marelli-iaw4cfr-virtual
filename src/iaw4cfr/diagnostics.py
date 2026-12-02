@@ -35,6 +35,8 @@ P0134: Final = "P0134"  # O2 sensor no activity (bank 1 sensor 1)
 P0171: Final = "P0171"  # system too lean
 P0172: Final = "P0172"  # system too rich
 P0513: Final = "P0513"  # invalid immobilizer key
+P0562: Final = "P0562"  # system voltage low
+P0563: Final = "P0563"  # system voltage high
 
 # --- Thresholds and timers (all assumed) -------------------------------------------------
 # shortcut: generic circuit limits on the ADC-quantized volts, not from source; confirm on
@@ -51,6 +53,9 @@ LAMBDA_STUCK_S: Final = 5.0  # shortcut: assumed
 # pins at the clamp while the blend is learned (~9 s in the flex closed-loop rig), assumed.
 TRIM_PINNED_S: Final = 30.0
 IMMO_CONFIRM_S: Final = 0.0  # a denial is already final for the key cycle
+BATTERY_LOW_V: Final = 11.0  # shortcut: generic limit, assumed
+BATTERY_HIGH_V: Final = 15.5  # shortcut: generic limit, assumed
+BATTERY_CONFIRM_S: Final = 5.0  # shortcut: assumed
 
 CONFIRM_S: Final[Mapping[str, float]] = {
     P0107: CIRCUIT_CONFIRM_S,
@@ -63,6 +68,8 @@ CONFIRM_S: Final[Mapping[str, float]] = {
     P0171: TRIM_PINNED_S,
     P0172: TRIM_PINNED_S,
     P0513: IMMO_CONFIRM_S,
+    P0562: BATTERY_CONFIRM_S,
+    P0563: BATTERY_CONFIRM_S,
 }
 
 
@@ -105,6 +112,14 @@ def lambda_checks(lambda_v: float, trim: float) -> dict[str, bool]:
         P0171: trim >= 1.0 + fuel_ignition.TRIM_LIMIT,
         P0172: trim <= 1.0 - fuel_ignition.TRIM_LIMIT,
     }
+
+
+def battery_checks(volts: float, *, running: bool) -> dict[str, bool]:
+    """Supply voltage checks; low is only tested running, since cranking sags by design."""
+    checks = {P0563: volts > BATTERY_HIGH_V}
+    if running:
+        checks[P0562] = volts < BATTERY_LOW_V
+    return checks
 
 
 class Diagnostics:

@@ -1,8 +1,8 @@
 """``iaw4cfr`` command: run vehicle scenarios with a live readout, list pins and scenarios.
 
 User-facing text is Portuguese. Readout columns (table and CSV header), in order:
-t (s), modo, rpm, MAP (kPa), água (°C), ar (°C), injeção (ms), avanço (°), trim, etanol,
-imobilizador, DTCs, MIL.
+t (s), modo, rpm, MAP (kPa), água (°C), ar (°C), bateria (V), injeção (ms), avanço (°), trim,
+etanol, imobilizador, DTCs, MIL.
 """
 
 import argparse
@@ -24,6 +24,7 @@ COLUMNS = (
     "MAP (kPa)",
     "água (°C)",
     "ar (°C)",
+    "bateria (V)",
     "injeção (ms)",
     "avanço (°)",
     "trim",
@@ -32,7 +33,7 @@ COLUMNS = (
     "DTCs",
     "MIL",
 )
-WIDTHS = (7, 12, 5, 9, 9, 7, 12, 10, 5, 6, 12, 11, 3)
+WIDTHS = (7, 12, 5, 9, 9, 7, 11, 12, 10, 5, 6, 12, 11, 3)
 
 MODE_PT = {
     EngineMode.OFF: "desligado",
@@ -66,6 +67,7 @@ def row(snap: Snapshot, vehicle: Vehicle) -> list[str]:
         f"{o.map_kpa:.1f}",
         f"{o.coolant_c:.1f}",
         f"{o.air_temp_c:.1f}",
+        f"{o.battery_v:.1f}",
         f"{o.injection_ms:.2f}",
         f"{o.advance_deg:.1f}",
         f"{o.fuel_trim:.3f}",

@@ -156,3 +156,15 @@ def test_invalid_inputs_raise(dt_s: float, throttle: float) -> None:
     eng = e.Engine(ambient_c=25.0, baro_kpa=100.0)
     with pytest.raises(ValueError):
         eng.step(dt_s, throttle_pct=throttle, starter_on=False, combustion=False)
+
+
+def test_battery_rests_sags_cranking_and_charges_running() -> None:
+    eng = e.Engine(ambient_c=25.0, baro_kpa=100.0)
+    assert eng.state.battery_v == e.BATTERY_REST_V
+    crank = run(eng, 1.0, throttle_pct=0.0, starter_on=True, combustion=False)
+    assert crank[-1].battery_v == pytest.approx(e.BATTERY_CRANK_V, abs=0.05)
+    idle = run(eng, 3.0, throttle_pct=0.0, starter_on=False, combustion=True)
+    assert idle[-1].battery_v == pytest.approx(e.ALTERNATOR_V, abs=0.05)
+    off = run(eng, 5.0, throttle_pct=0.0, starter_on=False, combustion=False)
+    assert off[-1].rpm == 0.0
+    assert off[-1].battery_v == pytest.approx(e.BATTERY_REST_V, abs=0.05)

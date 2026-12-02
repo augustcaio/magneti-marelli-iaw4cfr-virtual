@@ -87,6 +87,15 @@ def test_warm_idle_fan_holds_coolant_in_hysteresis_band() -> None:
     assert max(temps) <= act.FAN_LOW_ON_C + 1.0
 
 
+@pytest.mark.parametrize("name", ["partida", "aceleracao"])
+def test_healthy_run_has_no_dtcs_and_charges(name: str) -> None:
+    _, trace = play(name)
+    assert all(s.ecu.dtcs_stored == () for s in trace)
+    idle = [s.ecu.battery_v for s in trace if s.ecu.mode is M.IDLE]
+    assert idle[-1] == pytest.approx(14.1, abs=0.1)
+    assert min(s.ecu.battery_v for s in trace if s.ecu.mode is M.CRANK) < 11.5  # sags
+
+
 def test_same_seed_same_output() -> None:
     assert play("chave-invalida", seed=7)[1] == play("chave-invalida", seed=7)[1]
     assert play("aceleracao")[1] == play("aceleracao")[1]
