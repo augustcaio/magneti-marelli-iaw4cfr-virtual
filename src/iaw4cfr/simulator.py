@@ -140,7 +140,10 @@ class Vehicle:
 
 @dataclass(frozen=True, slots=True)
 class Phase:
-    """Driver inputs held for ``duration_s``; tank and fault changes apply at its start."""
+    """Driver inputs held for ``duration_s``; tank and fault changes apply at its start.
+
+    ``fault`` is scoped to the phase: ``None`` clears any fault left by the previous one.
+    """
 
     duration_s: float
     key_on: bool = True
@@ -193,7 +196,9 @@ def run(
         if p.tank_ethanol is not None:
             fi.stoich_afr(p.tank_ethanol)  # validates the range
             vehicle.tank_ethanol = p.tank_ethanol
-        if p.fault is not None:
+        if p.fault is None:
+            vehicle.clear_fault()
+        else:
             vehicle.inject_fault(*p.fault)
         n = steps_left if i == len(phases) - 1 else min(steps_left, round(p.duration_s / dt_s))
         for _ in range(n):
