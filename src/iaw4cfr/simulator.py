@@ -45,6 +45,7 @@ class Fault(Enum):
 class Snapshot:
     engine: engine.EngineState
     ecu: ecu.EcuOutputs
+    lambda_v: float  # O2 sensor volts sent to the ECU this step (before its ADC)
 
 
 class Vehicle:
@@ -108,6 +109,7 @@ class Vehicle:
         last = self._last
         challenge = last.immo_challenge if last is not None else None
         response = None
+        lambda_v = engine.lambda_voltage(self._lambda_at_sensor, sensor_ready=True)
         if self.key_on and challenge is not None:
             response = (self.key.key_id, self.key.respond(challenge))
         out = self.ecu.step(
@@ -119,7 +121,7 @@ class Vehicle:
                 map_v=volts["map_v"],
                 ckp_frequency_hz=engine.ckp_frequency_hz(s.rpm),
                 throttle_pct=self.throttle_pct,
-                lambda_v=engine.lambda_voltage(self._lambda_at_sensor, sensor_ready=True),
+                lambda_v=lambda_v,
                 vss_frequency_hz=engine.vss_frequency_hz(s.vehicle_speed_kmh),
                 ac_request=self.ac_on,
                 immo_response=response,
@@ -139,7 +141,7 @@ class Vehicle:
             ac_load=out.actuators.ac_compressor,
         )
         self._last = out
-        return Snapshot(state, out)
+        return Snapshot(state, out, lambda_v)
 
 
 @dataclass(frozen=True, slots=True)

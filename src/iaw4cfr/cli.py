@@ -9,10 +9,11 @@ import argparse
 import csv
 import math
 import sys
+import threading
 import time
 from collections.abc import Callable
 
-from iaw4cfr import pinout, sensors
+from iaw4cfr import obd_bridge, pinout, sensors
 from iaw4cfr.ecu import EngineMode
 from iaw4cfr.immobilizer import ImmoStatus
 from iaw4cfr.simulator import DT_S, SCENARIOS, Snapshot, Vehicle, run
@@ -147,6 +148,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=25.0,
         help="temperatura ambiente em °C (padrão 25)",
     )
+    obd = sub.add_parser(
+        "obd",
+        help="adaptador ELM327 virtual via TCP para apps OBD-II (RealDash, Torque)",
+        description="Simula o veículo em tempo real e responde como um adaptador ELM327 v1.5 "
+        "Wi-Fi (comandos AT e modos OBD-II 01, 03 e 04). No emulador Android use o "
+        "endereço 10.0.2.2.",
+    )
+    obd.add_argument(
+        "--host",
+        default=obd_bridge.DEFAULT_HOST,
+        help="endereço de escuta (padrão 127.0.0.1; 0.0.0.0 expõe em todas as interfaces)",
+    )
+    obd.add_argument(
+        "--porta",
+        type=_number(lambda v: v.is_integer() and 1 <= v <= 65535, "inteiro entre 1 e 65535"),
+        default=float(obd_bridge.DEFAULT_PORT),
+        help=f"porta TCP (padrão {obd_bridge.DEFAULT_PORT})",
+    )
+    obd.add_argument(
+        "--cenario",
+        choices=SCENARIOS,
+        help="executa as fases deste cenário e mantém a última (padrão: marcha lenta quente)",
+    )
+    obd.add_argument(
+        "--ambiente",
+        type=_number(lambda v: lo <= v <= hi, f"deve estar entre {lo:g} e {hi:g} °C"),
+        default=25.0,
+        help="temperatura ambiente em °C (padrão 25)",
+    )
     sub.add_parser("cenarios", help="lista os cenários disponíveis")
     sub.add_parser("pinos", help="mostra a pinagem do conector da ECU")
     return parser
@@ -181,6 +211,28 @@ def run_scenario(args: argparse.Namespace) -> None:
         print(summary(snap, vehicle), file=sys.stdout if table else sys.stderr)
 
 
+def run_obd(args: argparse.Namespace) -> int:
+    if args.cenario is None:
+        vehicle = Vehicle(ambient_c=args.ambiente)
+        vehicle.warm()
+        phases = obd_bridge.WARM_IDLE
+    else:
+        scenario = SCENARIOS[args.cenario]
+        vehicle, phases = scenario.vehicle(ambient_c=args.ambiente), scenario.phases
+    try:
+        bridge = obd_bridge.ObdBridge(vehicle, phases, host=args.host, port=int(args.porta))
+    except OSError as e:
+        print(
+            f"erro: não foi possível escutar em {args.host}:{args.porta:.0f}: {e}", file=sys.stderr
+        )
+        return 1
+    with bridge:
+        host, port = bridge.address
+        print(f"ELM327 virtual escutando em {host}:{port} (Ctrl+C para sair)", flush=True)
+        threading.Event().wait()
+    return 0
+
+
 def list_scenarios() -> None:
     width = max(map(len, SCENARIOS))
     for name, sc in SCENARIOS.items():
@@ -203,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.comando == "cenario":
             run_scenario(args)
+        elif args.comando == "obd":
+            return run_obd(args)
         elif args.comando == "cenarios":
             list_scenarios()
         else:
