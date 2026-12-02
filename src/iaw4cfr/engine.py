@@ -16,7 +16,10 @@ from iaw4cfr import sensors
 
 # --- Engine constants (all assumed) -----------------------------------------------------
 DISPLACEMENT_CC: Final = 999.0  # shortcut: nominal Rocam 1.0, not in source; confirm on engine
-IDLE_RPM: Final = 850.0  # shortcut: warm idle assumed, not in source; confirm on engine
+IDLE_RPM: Final = 850.0  # shortcut: idle with the IAC at IAC_BASE_STEPS and no A/C, assumed
+IAC_BASE_STEPS: Final = 120.0  # shortcut: stepper position giving IDLE_RPM; = IAC park, assumed
+RPM_PER_IAC_STEP: Final = 4.0  # shortcut: bypass air gain around the base, assumed
+AC_LOAD_RPM: Final = 120.0  # shortcut: idle drop with the compressor engaged, assumed
 REDLINE_RPM: Final = 6500.0  # guia externo (Ford/Ciclo/telemetria), não verificado no carro
 CRANK_RPM: Final = 250.0  # shortcut: starter speed assumed, not in source; measure on engine
 FIRING_MIN_RPM: Final = 150.0  # shortcut: min speed for combustion to catch, assumed
@@ -118,6 +121,8 @@ class Engine:
         lambda_cmd: float = 1.0,
         vehicle_speed_kmh: float = 0.0,
         fan_on: bool = False,
+        iac_steps: float = IAC_BASE_STEPS,
+        ac_load: bool = False,
     ) -> EngineState:
         """Advance by ``dt_s``. ``combustion`` is the ECU's fuel-and-spark permission."""
         if not dt_s > 0.0:
@@ -128,12 +133,16 @@ class Engine:
             raise ValueError(f"lambda_cmd={lambda_cmd} must be > 0")
         if not vehicle_speed_kmh >= 0.0:
             raise ValueError(f"vehicle_speed_kmh={vehicle_speed_kmh} must be >= 0")
+        if not iac_steps >= 0.0:
+            raise ValueError(f"iac_steps={iac_steps} must be >= 0")
         s = self.state
         open_frac = throttle_pct / 100.0
 
         firing = combustion and s.rpm >= FIRING_MIN_RPM
         if firing:
-            target_rpm = IDLE_RPM + open_frac * (REDLINE_RPM - IDLE_RPM)
+            idle_rpm = IDLE_RPM + (iac_steps - IAC_BASE_STEPS) * RPM_PER_IAC_STEP
+            idle_rpm = max(idle_rpm - (AC_LOAD_RPM if ac_load else 0.0), 0.0)
+            target_rpm = idle_rpm + open_frac * (REDLINE_RPM - idle_rpm)
         else:
             target_rpm = CRANK_RPM if starter_on else 0.0
         rpm = _approach(s.rpm, target_rpm, dt_s, RPM_TAU_S)

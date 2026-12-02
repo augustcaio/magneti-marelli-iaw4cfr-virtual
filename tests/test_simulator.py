@@ -96,6 +96,36 @@ def test_healthy_run_has_no_dtcs_and_charges(name: str) -> None:
     assert min(s.ecu.battery_v for s in trace if s.ecu.mode is M.CRANK) < 11.5  # sags
 
 
+def ac_idle_trace() -> list[Snapshot]:
+    v = Vehicle()
+    v.warm()
+    start = (Phase(0.5), Phase(1.5, starter=True))
+    return list(run(v, (*start, Phase(30.0), Phase(40.0, ac_on=True), Phase(1.0, key_on=False))))
+
+
+def test_idle_settles_on_target_with_and_without_ac() -> None:
+    trace = ac_idle_trace()
+    no_ac, ac = trace[round(32.0 / DT_S) - 1].ecu, trace[round(72.0 / DT_S) - 1].ecu
+    assert not no_ac.actuators.ac_compressor
+    assert no_ac.rpm == pytest.approx(act.IDLE_TARGET_RPM, abs=10.0)
+    assert ac.actuators.ac_compressor
+    assert ac.rpm == pytest.approx(act.IDLE_TARGET_AC_RPM, abs=10.0)
+
+
+def test_ac_engage_dips_idle_then_recovers_without_stall() -> None:
+    engaged = [s.ecu for s in ac_idle_trace()[round(32.0 / DT_S) : round(72.0 / DT_S)]]
+    assert all(o.mode is M.IDLE for o in engaged)
+    assert min(o.rpm for o in engaged) < act.IDLE_TARGET_RPM - 30.0  # compressor load
+    assert min(o.rpm for o in engaged) > ecu.STALL_RPM
+    assert engaged[-1].rpm > act.IDLE_TARGET_RPM
+
+
+def test_key_off_parks_iac() -> None:
+    last = ac_idle_trace()[-1].ecu.actuators
+    assert last.iac_steps == act.IAC_PARK_STEPS
+    assert last.iac_phase == act.IAC_OFF
+
+
 def test_same_seed_same_output() -> None:
     assert play("chave-invalida", seed=7)[1] == play("chave-invalida", seed=7)[1]
     assert play("aceleracao")[1] == play("aceleracao")[1]

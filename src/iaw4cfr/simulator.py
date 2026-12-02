@@ -135,6 +135,8 @@ class Vehicle:
             combustion=out.combustion,
             lambda_cmd=self._lambda_actual(s, out.injection_ms),
             fan_on=out.actuators.fan_low or out.actuators.fan_high,
+            iac_steps=out.actuators.iac_steps,
+            ac_load=out.actuators.ac_compressor,
         )
         self._last = out
         return Snapshot(state, out)
