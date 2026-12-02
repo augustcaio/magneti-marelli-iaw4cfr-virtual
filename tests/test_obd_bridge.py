@@ -1,6 +1,8 @@
 import dataclasses
+import math
 import socket
 import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -57,6 +59,15 @@ def ask(line: str, s: Snapshot, settings: Settings = QUIET) -> list[str]:
     return text[: -len("\r\r>")].split("\r")
 
 
+# Setup commands accepted and ignored on the virtual bus, and malformed ones.
+SETUP_OK = """ATAT0 ATAT1 ATAT2 ATST32 ATSTFF ATCAF0 ATCAF1 ATCFC0 ATCFC1 ATAL ATNL ATM0 ATM1 ATAR
+ATSI ATFI ATKW0 ATKW1 ATBI ATPC ATD0 ATD1 ATCRA ATCRA7E8 ATCRA18DAF110 ATCM7FF ATCF7E8 ATIB10
+ATIB48 ATIB96 ATWM8110F101 ATSW00 ATSWFF"""
+SETUP_BAD = """ATSTZZ ATST1 ATSH7E ATSH7E00 ATSHXYZ ATAT3 ATCAF2 ATCRA7E ATIB12 ATWM8110 ATSW1G
+ATM2 ATKW"""
+
+APP_INIT = "ATZ ATE0 ATL0 ATS0 ATH0 ATAT1 ATSP0 ATCAF1 ATSH7E0 ATST32"  # RealDash/Torque style
+
 # --- AT commands ---------------------------------------------------------------------
 
 
@@ -73,9 +84,9 @@ def ask(line: str, s: Snapshot, settings: Settings = QUIET) -> list[str]:
         ("ATS1", "OK", {}),
         ("ATL1", "OK", {"linefeeds": True}),
         ("ATL0", "OK", {}),
-        ("ATSP0", "OK", {}),
+        ("ATSP0", "OK", {"auto_protocol": True}),
         ("ATSP6", "OK", {}),
-        ("ATSPA6", "OK", {}),
+        ("ATSPA6", "OK", {"auto_protocol": True}),
         ("ATTP6", "OK", {}),
         ("ATTPA6", "OK", {}),
         ("ATDP", "ISO 15765-4 (CAN 11/500)", {}),
@@ -88,9 +99,14 @@ def ask(line: str, s: Snapshot, settings: Settings = QUIET) -> list[str]:
         ("ATSPG", "?", {}),
         ("ATMA", "?", {}),
         ("AT", "?", {}),
+        *((c, "OK", {}) for c in SETUP_OK.split()),
+        ("ATWM C133F1 3E", "OK", {}),
+        ("ATSH7E0", "OK", {"header": "7E0"}),
+        ("ATSH18DB33", "OK", {"header": "18DB33"}),
+        *((c, "?", {}) for c in SETUP_BAD.split()),
     ],
 )
-def test_at_commands(cmd: str, reply: str, changed: dict[str, bool], base: Snapshot) -> None:
+def test_at_commands(cmd: str, reply: str, changed: dict[str, Any], base: Snapshot) -> None:
     start = Settings()
     s, text = handle(cmd, start, base, no_clear)
     eol = "\r\n" if s.linefeeds else "\r"  # ATL1 applies to its own reply
@@ -102,6 +118,30 @@ def test_atz_and_atd_restore_defaults(base: Snapshot) -> None:
     changed = Settings(echo=False, headers=True, spaces=False, linefeeds=True)
     assert handle("ATZ", changed, base, no_clear)[0] == Settings()
     assert handle("ATD", changed, base, no_clear)[0] == Settings()
+
+
+@pytest.mark.parametrize(
+    ("protocol", "dpn"), [(None, "6"), ("ATSP0", "A6"), ("ATSPA6", "A6"), ("ATSP6", "6")]
+)
+def test_dpn_reports_auto(protocol: str | None, dpn: str, base: Snapshot) -> None:
+    s = QUIET if protocol is None else handle(protocol, QUIET, base, no_clear)[0]
+    assert ask("ATDPN", base, s) == [dpn]
+
+
+def test_app_init_sequence_gets_no_question_mark(base: Snapshot) -> None:
+    s = Settings()
+    for cmd in APP_INIT.split():
+        s, text = handle(cmd, s, base, no_clear)
+        assert "?" not in text, cmd
+    _, text = handle("0100", s, base, no_clear)
+    assert text == "41009C3E9001\r\r>"
+
+
+@pytest.mark.parametrize(("header", "answered"), [("7DF", True), ("7E0", True), ("7E1", False)])
+def test_only_ecu1_headers_are_answered(header: str, answered: bool, base: Snapshot) -> None:
+    s = handle(f"ATSH{header}", Settings(echo=False, headers=True), base, no_clear)[0]
+    reply = ask("010C", snap(base, rpm=870.25), s)
+    assert reply == (["7E8 04 41 0C 0D 99"] if answered else ["NO DATA"])
 
 
 def test_atrv_reads_ecu_battery(base: Snapshot) -> None:
@@ -168,6 +208,19 @@ def test_pid_encoding(req: str, fields: dict[str, Any], expected: str, base: Sna
 @pytest.mark.parametrize(("kmh", "expected"), [(0.0, "00"), (87.4, "57"), (300.0, "FF")])
 def test_pid_speed(kmh: float, expected: str, base: Snapshot) -> None:
     assert ask("010D", snap(base, engine={"vehicle_speed_kmh": kmh})) == [f"41 0D {expected}"]
+
+
+@pytest.mark.parametrize(
+    ("req", "fields", "expected"),
+    [
+        ("010C", {"rpm": math.nan}, "NO DATA"),
+        ("010C", {"rpm": math.inf}, "41 0C FF FF"),
+        ("0105", {"coolant_c": -math.inf}, "41 05 00"),
+        ("0142", {"battery_v": math.nan}, "NO DATA"),
+    ],
+)
+def test_non_finite_values(req: str, fields: dict[str, Any], expected: str, base: Snapshot) -> None:
+    assert ask(req, snap(base, **fields)) == [expected]
 
 
 def test_real_idle_values_are_sane(base: Snapshot) -> None:
@@ -358,6 +411,84 @@ def test_fifth_client_is_refused(bridge: ObdBridge) -> None:
     finally:
         for c in clients:
             c.close()
+
+
+def test_close_is_fast_after_mode04_burst() -> None:
+    b = ObdBridge(warm_idle(), (Phase(1.0),), port=0)
+    b.start()
+    sock = connect(b)
+    try:
+        sock.sendall(b"04\r" * 170)  # one 510-byte chunk of queued clears
+        assert sock.recv(64)  # the burst is being processed
+        t0 = time.monotonic()
+        b.close()
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        sock.close()
+        b.close()
+
+
+def test_ignored_bytes_do_not_keep_a_slot() -> None:
+    with (
+        ObdBridge(warm_idle(), (Phase(1.0),), port=0, idle_timeout_s=0.6) as b,
+        connect(b) as sock,
+    ):
+        assert "ELM327" in talk(sock, b"ATI\r")
+        t0 = time.monotonic()
+        sock.settimeout(0.1)
+        closed = False
+        while not closed and time.monotonic() - t0 < 3.0:
+            try:
+                sock.sendall(b"\x00")  # never a command line
+                closed = sock.recv(16) == b""
+            except TimeoutError:
+                pass
+            except OSError:  # reset after the server closed
+                closed = True
+        assert closed
+        assert 0.5 < time.monotonic() - t0 < 2.0
+
+
+def test_slots_are_freed(bridge: ObdBridge) -> None:
+    clients = [connect(bridge) for _ in range(MAX_CLIENTS)]
+    try:
+        for c in clients:
+            assert "ELM327" in talk(c, b"ATI\r")
+        clients.pop().close()
+        deadline = time.monotonic() + 2.0
+        while True:  # the server notices the close on its next poll
+            with connect(bridge) as fifth:
+                try:
+                    assert talk(fifth, b"ATI\r").endswith("ELM327 v1.5\r\r>")
+                    break
+                except AssertionError:
+                    assert time.monotonic() < deadline
+                    time.sleep(0.1)
+    finally:
+        for c in clients:
+            c.close()
+
+
+def test_slot_freed_after_idle_drop() -> None:
+    with ObdBridge(warm_idle(), (Phase(1.0),), port=0, idle_timeout_s=0.5) as b:
+        idle = [connect(b) for _ in range(MAX_CLIENTS)]
+        try:
+            for c in idle:
+                assert "ELM327" in talk(c, b"ATI\r")
+            time.sleep(1.0)  # all four are dropped
+            with connect(b) as fifth:
+                assert talk(fifth, b"ATI\r").endswith("ELM327 v1.5\r\r>")
+        finally:
+            for c in idle:
+                c.close()
+
+
+@pytest.mark.parametrize("host", ["", "   "])
+def test_cli_obd_rejects_blank_host(host: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["obd", "--host", host])
+    assert exc.value.code == 2
+    assert "endereço vazio" in capsys.readouterr().err
 
 
 def test_cli_obd_help(capsys: pytest.CaptureFixture[str]) -> None:

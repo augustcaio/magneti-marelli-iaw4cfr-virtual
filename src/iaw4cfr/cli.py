@@ -110,6 +110,13 @@ def _number(check: Callable[[float], bool], rule: str) -> Callable[[str], float]
     return parse
 
 
+def _host(text: str) -> str:
+    # An empty host makes socketserver bind 0.0.0.0, exposing the adapter on every interface.
+    if not text.strip():
+        raise argparse.ArgumentTypeError("endereço vazio; use 127.0.0.1 ou 0.0.0.0 explicitamente")
+    return text
+
+
 AMBIENT_RANGE_C = sensors.AIR_TEMP_RANGE_C  # outside the sensor span the readings clamp
 
 
@@ -157,6 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     obd.add_argument(
         "--host",
+        type=_host,
         default=obd_bridge.DEFAULT_HOST,
         help="endereço de escuta (padrão 127.0.0.1; 0.0.0.0 expõe em todas as interfaces)",
     )

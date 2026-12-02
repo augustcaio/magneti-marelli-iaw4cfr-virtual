@@ -9,10 +9,15 @@ Two layers:
 
 Limits, on purpose: one PID per mode 01 request, no mode 02/09/22 (``NO DATA``), a bare CR
 does not repeat the last command, CAN multi-frame replies are shown without padding bytes.
+Common v1.5 setup commands (ATAT1, ATSTxx, ATCAF1, ...) are validated and answered ``OK`` but
+change nothing, since the bus is virtual. Only requests to header ``7DF`` (functional) or
+``7E0`` (ECU #1) are answered (other ``ATSH`` headers get ``NO DATA``) and the reply always
+comes from ``7E8``. ``ATDPN`` says ``A6`` after ``ATSP0``/``ATSPAn`` (auto), otherwise ``6``.
 """
 
 import itertools
 import logging
+import math
 import re
 import socket
 import socketserver
@@ -32,7 +37,7 @@ DEFAULT_PORT: Final = 35000  # usual port of Wi-Fi ELM327 clones
 MAX_LINE: Final = 256  # bytes per command line before it is dropped with "?"
 MAX_CLIENTS: Final = 4
 POLL_S: Final = 0.25  # socket timeout: how fast handlers notice shutdown; send stall limit
-IDLE_TIMEOUT_S: Final = 300.0  # a silent client gives its slot back
+IDLE_TIMEOUT_S: Final = 30.0  # a client sending no command line gives its slot back
 MAX_LAG_S: Final = 0.5  # simulation further behind the clock than this skips ahead
 
 VERSION: Final = "ELM327 v1.5"
@@ -40,6 +45,7 @@ DEVICE: Final = "IAW 4CFR virtual ELM327"
 PROTOCOL: Final = "ISO 15765-4 (CAN 11/500)"
 PROTOCOL_NUMBER: Final = "6"
 CAN_RESPONSE_ID: Final = "7E8"  # ECU #1 physical response ID, 11-bit (ISO 15765-4)
+CAN_REQUEST_IDS: Final = frozenset({"7DF", "7E0"})  # functional, ECU #1 physical
 CAN_SF_MAX: Final = 7  # data bytes in an ISO-TP single frame
 
 # Key on, crank, then idle; ObdBridge holds the last phase forever.
@@ -54,10 +60,15 @@ class Settings:
     headers: bool = False
     spaces: bool = True
     linefeeds: bool = False
+    auto_protocol: bool = False  # set by ATSP0 / ATSPAn, only changes the ATDPN reply
+    header: str = "7DF"  # ATSH request header
 
 
 def _byte(value: float, hi: int = 0xFF) -> int:
-    return max(0, min(hi, round(value)))
+    """Clamped to 0..hi (inf too); NaN raises ValueError, answered as NO DATA."""
+    if math.isnan(value):
+        raise ValueError("NaN in snapshot")
+    return round(max(0.0, min(float(hi), value)))
 
 
 def _stft(s: Snapshot) -> int:
@@ -130,7 +141,10 @@ def _obd(request: bytes, snap: Snapshot, clear_dtcs: Callable[[], None]) -> byte
     if mode == 0x01 and len(rest) == 1:
         pid = rest[0]
         if pid in PIDS:
-            return bytes((0x41, pid)) + PIDS[pid](snap)
+            try:
+                return bytes((0x41, pid)) + PIDS[pid](snap)
+            except ValueError:  # NaN from the model: no value to report
+                return None
         if pid == 0 or pid in SUPPORTED:
             return bytes((0x41, pid)) + bitmap(pid)
     elif mode == 0x03 and not rest:
@@ -166,7 +180,17 @@ def _frames(data: bytes, s: Settings) -> list[str]:
     return [hx(frames[0][1:])]
 
 
-_SWITCHES: Final = {"E": "echo", "H": "headers", "S": "spaces", "L": "linefeeds"}
+_SWITCHES: Final[dict[str, Callable[[Settings, bool], Settings]]] = {
+    "E": lambda s, on: replace(s, echo=on),
+    "H": lambda s, on: replace(s, headers=on),
+    "S": lambda s, on: replace(s, spaces=on),
+    "L": lambda s, on: replace(s, linefeeds=on),
+}
+# ELM327 v1.5 setup commands accepted with OK and ignored (virtual bus); hex args validated.
+_IGNORED: Final = re.compile(
+    r"AT[0-2]|ST[0-9A-F]{2}|CAF[01]|CFC[01]|AL|NL|M[01]|AR|SI|FI|KW[01]|BI|PC|D[01]"
+    r"|(CRA|CM|CF)([0-9A-F]{3}|[0-9A-F]{8})|CRA|IB(10|48|96)|WM([0-9A-F]{2}){3,6}|SW[0-9A-F]{2}"
+)
 
 
 def _at(cmd: str, s: Settings, snap: Snapshot) -> tuple[Settings, str]:
@@ -176,13 +200,19 @@ def _at(cmd: str, s: Settings, snap: Snapshot) -> tuple[Settings, str]:
     if cmd == "D":
         return Settings(), "OK"
     if len(cmd) == 2 and cmd[0] in _SWITCHES and cmd[1] in "01":
-        return replace(s, **{_SWITCHES[cmd[0]]: cmd[1] == "1"}), "OK"
+        return _SWITCHES[cmd[0]](s, cmd[1] == "1"), "OK"
     # SPn / SPAn / TPn / TPAn: accepted, but the protocol stays fixed at 6.
     if re.fullmatch(r"[ST]PA?[0-9A-F]", cmd):
+        if cmd[0] == "S":
+            s = replace(s, auto_protocol=cmd[2] == "A" or cmd == "SP0")
+        return s, "OK"
+    if re.fullmatch(r"SH([0-9A-F]{3}|[0-9A-F]{6})", cmd):
+        return replace(s, header=cmd[2:]), "OK"
+    if _IGNORED.fullmatch(cmd):
         return s, "OK"
     replies = {
         "DP": PROTOCOL,
-        "DPN": PROTOCOL_NUMBER,
+        "DPN": ("A" if s.auto_protocol else "") + PROTOCOL_NUMBER,
         "RV": f"{snap.ecu.battery_v:.1f}V",
         "I": VERSION,
         "@1": DEVICE,
@@ -205,7 +235,9 @@ def handle(
     elif len(cmd) >= 2 and _HEX.issuperset(cmd):
         if len(cmd) % 2:
             cmd = cmd[:-1]  # trailing response-count digit, e.g. "010C1" from RealDash
-        data = _obd(bytes.fromhex(cmd), snap, clear_dtcs)
+        data = None
+        if s.header in CAN_REQUEST_IDS:
+            data = _obd(bytes.fromhex(cmd), snap, clear_dtcs)
         lines = ["NO DATA"] if data is None else _frames(data, s)
     else:
         lines = ["?"]
@@ -217,9 +249,13 @@ class _Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = False
     block_on_close = True  # server_close joins every client thread
+    request_queue_size = 16  # listen backlog
 
-    def __init__(self, address: tuple[str, int], bridge: "ObdBridge") -> None:
+    def __init__(
+        self, address: tuple[str, int], bridge: "ObdBridge", idle_timeout_s: float
+    ) -> None:
         self.bridge = bridge
+        self.idle_timeout_s = idle_timeout_s
         self.slots = threading.BoundedSemaphore(MAX_CLIENTS)
         super().__init__(address, _Client)
 
@@ -256,23 +292,26 @@ class _Client(socketserver.BaseRequestHandler):
         settings = Settings()
         buf = bytearray()
         dropping = False  # inside an overlong line: skip until its terminator
-        idle_s = 0.0
+        # Only complete command lines count as activity, so stray bytes cannot hold a slot.
+        idle_deadline = time.monotonic() + self.server.idle_timeout_s
         logger.info("client %s connected", self.client_address)
         try:
             while not bridge.stopping.is_set():
+                if time.monotonic() >= idle_deadline:
+                    logger.info("client %s idle, dropping", self.client_address)
+                    return
                 try:
                     chunk = sock.recv(512)
                 except TimeoutError:
-                    idle_s += POLL_S
-                    if idle_s >= IDLE_TIMEOUT_S:
-                        return
                     continue
                 if not chunk:
                     return
-                idle_s = 0.0
                 for b in chunk:
                     if b in b"\r\n":
                         if buf and not dropping:
+                            if bridge.stopping.is_set():
+                                return  # do not work through a queued burst on shutdown
+                            idle_deadline = time.monotonic() + self.server.idle_timeout_s
                             line = buf.decode("ascii")
                             settings, reply = handle(
                                 line, settings, bridge.snapshot, bridge.clear_dtcs
@@ -305,6 +344,7 @@ class ObdBridge:
         *,
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
+        idle_timeout_s: float = IDLE_TIMEOUT_S,
     ) -> None:
         self.stopping = threading.Event()
         self._vehicle = vehicle
@@ -313,7 +353,9 @@ class ObdBridge:
             run(vehicle, phases), iter(vehicle.step, None)
         )
         self._snap = next(self._steps)
-        self._server = _Server((host, port), self)  # binds now: errors surface to the caller
+        self._server = _Server(
+            (host, port), self, idle_timeout_s
+        )  # binds now: errors surface to the caller
         self._threads = [
             threading.Thread(target=self._simulate, name="obd-sim"),
             threading.Thread(
@@ -338,7 +380,9 @@ class ObdBridge:
             self._vehicle.ecu.clear_dtcs()
             # Wait one step so a mode 03 right after this sees the cleared list.
             before = self._snap
-            self._cond.wait_for(lambda: self._snap is not before, timeout=POLL_S)
+            self._cond.wait_for(
+                lambda: self._snap is not before or self.stopping.is_set(), timeout=POLL_S
+            )
 
     def _simulate(self) -> None:
         due = time.monotonic()
@@ -358,6 +402,8 @@ class ObdBridge:
 
     def close(self) -> None:
         self.stopping.set()
+        with self._cond:
+            self._cond.notify_all()  # wake a mode 04 waiting for a step that will not come
         if self._threads[1].is_alive():
             self._server.shutdown()  # blocks forever if serve_forever never ran
         self._server.server_close()
