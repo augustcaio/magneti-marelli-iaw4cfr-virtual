@@ -1,4 +1,6 @@
+import dataclasses
 import itertools
+from typing import Any
 
 import pytest
 
@@ -67,14 +69,39 @@ def test_map_rises_with_throttle_and_stays_in_range() -> None:
     assert finals[-1] == pytest.approx(eng.baro_kpa, abs=1.0)
 
 
-def test_coolant_warms_monotonically_to_thermostat() -> None:
+def test_coolant_without_fan_heat_soaks_past_thermostat_at_idle() -> None:
     eng = started_engine(ambient_c=20.0)
     temps = [
         s.coolant_c for s in run(eng, 3000.0, throttle_pct=0.0, starter_on=False, combustion=True)
     ]
     assert all(b >= a for a, b in itertools.pairwise(temps))
-    assert max(temps) <= e.THERMOSTAT_C
-    assert temps[-1] == pytest.approx(e.THERMOSTAT_C, abs=0.5)
+    assert max(temps) > 100.0
+    assert temps[-1] == pytest.approx(e.HEAT_SOAK_C, abs=0.5)
+
+
+def hot_engine() -> e.Engine:
+    eng = started_engine()
+    eng.state = dataclasses.replace(eng.state, coolant_c=102.0)
+    return eng
+
+
+@pytest.mark.parametrize(
+    "kw", [{"fan_on": True}, {"vehicle_speed_kmh": e.RAM_AIR_KMH}], ids=["fan", "ram_air"]
+)
+def test_fan_or_ram_air_cools_hot_coolant(kw: dict[str, Any]) -> None:
+    eng = hot_engine()
+    temps = [
+        eng.step(DT, throttle_pct=0.0, starter_on=False, combustion=True, **kw).coolant_c
+        for _ in range(round(120.0 / DT))
+    ]
+    assert all(b <= a for a, b in itertools.pairwise(temps))
+    assert temps[-1] < 95.0
+
+
+def test_hot_coolant_climbs_at_idle_without_fan() -> None:
+    eng = hot_engine()
+    run(eng, 30.0, throttle_pct=0.0, starter_on=False, combustion=True)
+    assert eng.state.coolant_c > 102.0
 
 
 def test_ckp_each_tooth_once_per_rev_with_gap() -> None:

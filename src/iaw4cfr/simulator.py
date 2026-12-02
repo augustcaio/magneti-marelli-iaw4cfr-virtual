@@ -133,6 +133,7 @@ class Vehicle:
             starter_on=cranking,
             combustion=out.combustion,
             lambda_cmd=self._lambda_actual(s, out.injection_ms),
+            fan_on=out.actuators.fan_low or out.actuators.fan_high,
         )
         self._last = out
         return Snapshot(state, out)
@@ -217,8 +218,9 @@ SCENARIOS: Mapping[str, Scenario] = MappingProxyType(
             (_KEY_ON, _CRANK, Phase(28.0)),
         ),
         "aquecimento": Scenario(
-            "Marcha lenta a frio até a malha fechada; depois o A/C aciona a ventoinha",
-            (_KEY_ON, _CRANK, Phase(298.0), Phase(10.0, ac_on=True)),
+            "Marcha lenta a frio sem A/C: passa do termostato, ventoinha liga a 100 °C "
+            "e desliga a 95 °C",
+            (_KEY_ON, _CRANK, Phase(618.0)),
         ),
         "flex": Scenario(
             "Troca de tanque gasolina -> etanol com aprendizado da mistura",

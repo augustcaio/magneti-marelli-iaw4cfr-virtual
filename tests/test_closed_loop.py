@@ -89,6 +89,7 @@ def test_blip_overrun_cut_then_idle_without_stall() -> None:
 def test_wot_holds_at_or_below_rev_limit() -> None:
     rig = idling_rig()
     wot = rig.run(5.0, throttle_pct=100.0)
+    assert ecu.REV_LIMIT_RPM == 6400.0
     assert any(out.mode is M.REV_LIMIT for _, out in wot)
     assert max(s.rpm for s, _ in wot) <= ecu.REV_LIMIT_RPM + 50.0
     assert min(s.rpm for s, _ in wot[-100:]) >= ecu.REV_RESUME_RPM - 250.0

@@ -2,9 +2,10 @@
 
 Produces the physical state the ECU sensors read, plus the motion-driven signals
 (crank wheel, lambda, knock, vehicle speed). Pure simulation: the source diagram
-(Ciclo Diag vol. 13) has no engine data, so every engine constant below is an
-assumption marked ``shortcut:``. No wall clock, no randomness: time advances only
-through ``Engine.step(dt_s)``.
+(Ciclo Diag vol. 13) has no engine data, so each engine constant below is either an
+assumption marked ``shortcut:`` or a reference value from an external guide (Ford
+manual, Ciclo Diag application tables, Rocam OBD-II telemetry), not verified on the car.
+No wall clock, no randomness: time advances only through ``Engine.step(dt_s)``.
 """
 
 import math
@@ -16,15 +17,21 @@ from iaw4cfr import sensors
 # --- Engine constants (all assumed) -----------------------------------------------------
 DISPLACEMENT_CC: Final = 999.0  # shortcut: nominal Rocam 1.0, not in source; confirm on engine
 IDLE_RPM: Final = 850.0  # shortcut: warm idle assumed, not in source; confirm on engine
-REDLINE_RPM: Final = 6000.0  # shortcut: assumed, not in source; confirm on engine
+REDLINE_RPM: Final = 6500.0  # guia externo (Ford/Ciclo/telemetria), não verificado no carro
 CRANK_RPM: Final = 250.0  # shortcut: starter speed assumed, not in source; measure on engine
 FIRING_MIN_RPM: Final = 150.0  # shortcut: min speed for combustion to catch, assumed
 STALL_RPM: Final = 50.0  # shortcut: unfired spin-down snaps to 0 below this, assumed
 RPM_TAU_S: Final = 0.3  # shortcut: rpm time constant assumed; fit to logged data
 MAP_IDLE_KPA: Final = 35.0  # shortcut: idle vacuum assumed, not in source; confirm on engine
 MAP_TAU_S: Final = 0.1  # shortcut: manifold fill time constant assumed
-THERMOSTAT_C: Final = 90.0  # shortcut: thermostat opening temp assumed, not in source
+THERMOSTAT_C: Final = 95.0  # guia externo (Ford/Ciclo/telemetria), não verificado no carro
 COOLANT_TAU_S: Final = 300.0  # shortcut: warm-up time constant assumed
+# Above the thermostat the radiator alone cannot hold idle temperature: it creeps toward a
+# heat-soak ceiling until the fan or ram air cools it below the fan cut-out.
+HEAT_SOAK_C: Final = 110.0  # shortcut: no-airflow ceiling assumed; above the 108 A/C cut
+COOLED_C: Final = 92.0  # shortcut: fan/ram-air equilibrium assumed, below the 95 fan cut-out
+RADIATOR_TAU_S: Final = 60.0  # shortcut: open-thermostat time constant assumed
+RAM_AIR_KMH: Final = 40.0  # shortcut: road speed whose airflow equals the fan, assumed
 INTAKE_HEAT_SOAK: Final = 0.1  # shortcut: intake air gains 10% of coolant rise over ambient
 LAMBDA_NO_COMBUSTION: Final = 2.0  # shortcut: pure air is lambda=inf, capped for the model
 
@@ -42,7 +49,10 @@ LAMBDA_SWITCH_WIDTH: Final = 0.01  # shortcut: switching steepness around lambda
 KNOCK_NOISE_V_PER_RPM: Final = 0.05 / 1000.0  # shortcut: background 50 mV/krpm assumed
 KNOCK_FACTOR: Final = 5.0  # shortcut: knock raises amplitude 5x over background, assumed
 # Vehicle speed sensor on ECU pin 50.
-VSS_PULSES_PER_KM: Final = 5000.0  # shortcut: assumed, not in source; measure on the car
+# guia externo (Ford/Ciclo/telemetria), não verificado no carro. Consistent with
+# ~8 pulses per wheel rev on 175/65 R14 (~506 rev/km); the guide's "x final drive"
+# explanation does not match the number.
+VSS_PULSES_PER_KM: Final = 4050.0
 
 SECONDS_PER_MINUTE: Final = 60.0
 SECONDS_PER_HOUR: Final = 3600.0
@@ -97,6 +107,7 @@ class Engine:
         combustion: bool,
         lambda_cmd: float = 1.0,
         vehicle_speed_kmh: float = 0.0,
+        fan_on: bool = False,
     ) -> EngineState:
         """Advance by ``dt_s``. ``combustion`` is the ECU's fuel-and-spark permission."""
         if not dt_s > 0.0:
@@ -124,8 +135,17 @@ class Engine:
         map_target = self.baro_kpa - (self.baro_kpa - map_running) * min(rpm / IDLE_RPM, 1.0)
         map_kpa = _approach(s.map_kpa, map_target, dt_s, MAP_TAU_S)
 
-        coolant_target = THERMOSTAT_C if rpm > 0.0 else self.ambient_c
-        coolant_c = _approach(s.coolant_c, coolant_target, dt_s, COOLANT_TAU_S)
+        # shortcut: fan or ram air pulls a warm engine to COOLED_C, a bit under the
+        # thermostat; model the wax element's opening band if highway temps matter.
+        cooled = fan_on or vehicle_speed_kmh >= RAM_AIR_KMH
+        if rpm <= 0.0:
+            coolant_c = _approach(s.coolant_c, self.ambient_c, dt_s, COOLANT_TAU_S)
+        elif cooled and s.coolant_c > COOLED_C:
+            coolant_c = _approach(s.coolant_c, COOLED_C, dt_s, RADIATOR_TAU_S)
+        elif s.coolant_c < THERMOSTAT_C:  # thermostat closed: warm-up
+            coolant_c = _approach(s.coolant_c, HEAT_SOAK_C, dt_s, COOLANT_TAU_S)
+        else:  # thermostat open, too little airflow: heat soak
+            coolant_c = _approach(s.coolant_c, HEAT_SOAK_C, dt_s, RADIATOR_TAU_S)
 
         self.state = EngineState(
             time_s=s.time_s + dt_s,

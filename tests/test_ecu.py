@@ -46,12 +46,12 @@ def inputs(
         (M.OVERRUN_CUT, 1201.0, 0.0, M.OVERRUN_CUT),
         (M.OVERRUN_CUT, 1199.0, 0.0, M.IDLE),
         (M.OVERRUN_CUT, 1400.0, 5.0, M.RUN),
-        # rev limit 5900 vs resume 5700
-        (M.RUN, 5899.0, 100.0, M.RUN),
-        (M.RUN, 5900.0, 100.0, M.REV_LIMIT),
-        (M.REV_LIMIT, 5701.0, 100.0, M.REV_LIMIT),
-        (M.REV_LIMIT, 5699.0, 100.0, M.RUN),
-        (M.REV_LIMIT, 5699.0, 0.0, M.OVERRUN_CUT),
+        # rev limit 6400 vs resume 6200
+        (M.RUN, 6399.0, 100.0, M.RUN),
+        (M.RUN, 6400.0, 100.0, M.REV_LIMIT),
+        (M.REV_LIMIT, 6201.0, 100.0, M.REV_LIMIT),
+        (M.REV_LIMIT, 6199.0, 100.0, M.RUN),
+        (M.REV_LIMIT, 6199.0, 0.0, M.OVERRUN_CUT),
     ],
 )
 def test_mode_transitions(prev: M, rpm: float, throttle: float, expected: M) -> None:
@@ -72,7 +72,7 @@ def test_combustion_only_in_crank_idle_run() -> None:
         M.IDLE: inputs(rpm=850.0),
         M.RUN: inputs(rpm=3000.0, throttle_pct=30.0),
         M.OVERRUN_CUT: inputs(rpm=3000.0),
-        M.REV_LIMIT: inputs(rpm=6000.0, throttle_pct=100.0),
+        M.REV_LIMIT: inputs(rpm=6500.0, throttle_pct=100.0),
     }
     for mode, inp in cases.items():
         e = ecu.Ecu()
