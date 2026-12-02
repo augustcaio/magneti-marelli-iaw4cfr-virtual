@@ -6,6 +6,24 @@ versionamento [SemVer](https://semver.org/lang/pt-BR/). Commits seguem
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+Completa os dados OBD-II para o projeto de dashboard. Branch `release/0.3.0`,
+tag `v0.3.0`.
+
+### Added
+- Sonda 2 pós-catalisador (suposição: o diagrama mostra só uma sonda): PIDs 13
+  e 15 (#15).
+- Correção de combustível de longo prazo (PID 07): o etanol aprende por 180 s
+  depois de ligar ou abastecer, e a correção de longo prazo aprende fora dessa
+  janela (#15).
+- Modo 22 com DIDs próprios do simulador (não Ford) 0x2001–0x2007: etanol,
+  injeção, corretor de marcha lenta, atuadores, imobilizador (só estado),
+  lambda desejado e estado do motor; revisado pela segurança (#15).
+
+### Changed
+- P0171/P0172 consideram a correção total (curto × longo prazo) (#15).
+
 ## [0.2.0] - 2026-12-02
 
 Aplica o guia de um especialista externo e adiciona a ponte OBD-II.

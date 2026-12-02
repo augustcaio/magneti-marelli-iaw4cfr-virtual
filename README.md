@@ -9,7 +9,8 @@ que não compartilham arquivos com a `main`.
 
 | Branch | Conteúdo | Estado |
 |--------|----------|--------|
-| `release/0.2.0` | **Versão 0.2.0** (tag `v0.2.0`): ponte OBD-II/RealDash, bateria, marcha lenta com A/C e calibração de referência; wheel na [release](https://github.com/augustcaio/magneti-marelli-iaw4cfr-virtual/releases/tag/v0.2.0) | estável |
+| `release/0.3.0` | **Versão 0.3.0** (tag `v0.3.0`): sonda 2, correção de longo prazo (PID 07) e modo 22 com DIDs do simulador; wheel na [release](https://github.com/augustcaio/magneti-marelli-iaw4cfr-virtual/releases/tag/v0.3.0) | estável |
+| `release/0.2.0` | Versão 0.2.0 (tag `v0.2.0`): ponte OBD-II/RealDash, bateria, marcha lenta com A/C e calibração de referência | anterior |
 | `release/0.1.0` | Versão 0.1.0 (tag `v0.1.0`): as nove features do roteiro inicial | anterior |
 | `dev` | Pacote Python `iaw4cfr` (`src/`), testes e `pyproject.toml`; reúne as features incorporadas | em desenvolvimento |
 | `feat/pinout` | Mapa das 80 vias do conector da ECU (sinal, direção, tipo) | incorporada na `dev` (#1) |
@@ -26,6 +27,7 @@ que não compartilham arquivos com a `main`.
 | `feat/battery` | Tensão da bateria/alternador, leitura pela ECU e DTCs P0562/P0563 | incorporada na `dev` (#12) |
 | `feat/idle-control` | Motor reage ao corretor de marcha lenta; alvo 850 rpm, 940 rpm com A/C | incorporada na `dev` (#13) |
 | `feat/obd-bridge` | ELM327 virtual por TCP para RealDash e apps OBD-II | incorporada na `dev` (#14) |
+| `feat/obd-phase1` | Sonda 2 (PIDs 13/15), correção de longo prazo (PID 07) e modo 22 com DIDs do simulador | incorporada na `dev` (#15) |
 
 Roteiro inicial concluído: as nove features estão na `dev`. Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
 validada só por software (sem hardware nesta fase) e volta para a `dev` por
@@ -50,7 +52,7 @@ Para usar a ECU virtual (na `dev`):
     .venv/bin/iaw4cfr pinos                  # tabela das vias do conector
 
 ### RealDash e apps OBD-II
-`iaw4cfr obd` emula um adaptador ELM327 v1.5 por TCP (modos 01, 03 e 04):
+`iaw4cfr obd` emula um adaptador ELM327 v1.5 por TCP (modos 01, 03, 04 e 22; os DIDs 0x2001–0x2007 do modo 22 são próprios do simulador, não Ford):
 
     .venv/bin/iaw4cfr obd                          # 127.0.0.1:35000, marcha lenta quente
     .venv/bin/iaw4cfr obd --cenario falha-sensor   # P0108 e luz de injeção no app
