@@ -1,0 +1,68 @@
+# ECU Virtual: Magneti Marelli IAW 4CFR
+
+ECU virtual que emula a Magneti Marelli IAW 4CFR do Ford Fiesta Rocam 1.0 Flex
+2011 (com imobilizador), escrita em Python.
+
+## Branches
+A `main` tem só documentação e licença. O código fica em branches próprias,
+que não compartilham arquivos com a `main`.
+
+| Branch | Conteúdo | Estado |
+|--------|----------|--------|
+| `dev` | Pacote Python `iaw4cfr` (`src/`), testes e `pyproject.toml` | em desenvolvimento |
+| `feat/pinout` | Mapa das 80 vias do conector da ECU (sinal, direção, tipo) | em desenvolvimento |
+| `feat/sensors` | Modelos dos sensores (NTC ar/água, pressão absoluta, borboleta, rotação/PMS, sonda, velocidade) e conversão AD | planejada |
+| `feat/engine-model` | Modelo simplificado do Rocam 1.0 que gera os sinais dos sensores, com relógio simulado | planejada |
+| `feat/ecu-core` | Laço principal, condicionamento das entradas e estados do motor (desligado, partida, marcha lenta, carga, corte) | planejada |
+| `feat/fuel-ignition` | Tempo de injeção, avanço de ignição e adaptação flex pela sonda lambda | planejada |
+| `feat/actuators` | Injetores, bobina, corretor de marcha lenta, cânister, eletroventiladores, bomba, A/C e partida a frio | planejada |
+| `feat/immobilizer` | Emulação lógica do imobilizador (transponder) liberando a partida | planejada |
+| `feat/diagnostics` | Detecção de falhas (circuito aberto, curto, plausibilidade) e memória de códigos | planejada |
+| `feat/cli` | Linha de comando para rodar cenários e ver as leituras ao vivo | planejada |
+
+Ordem de desenvolvimento: de cima para baixo. Cada feature nasce da `dev`, é
+validada só por software (sem hardware nesta fase) e volta para a `dev` por
+pull request.
+
+## Desenvolvimento
+Requer Python 3.11+. Os comandos usam `.venv/bin/` direto, então funcionam em
+qualquer shell (bash, zsh, fish) sem ativar o venv.
+
+    git switch dev
+    python3 -m venv .venv
+    .venv/bin/pip install -e ".[dev]"
+    .venv/bin/pytest
+    .venv/bin/ruff check .
+    .venv/bin/ruff format --check .
+    .venv/bin/mypy
+
+Para ativar o venv: `source .venv/bin/activate` (bash/zsh) ou
+`source .venv/bin/activate.fish` (fish). Um comando por linha.
+
+Os arquivos ignorados (`.venv`, caches) continuam na pasta ao trocar de
+branch. Para limpar antes de trocar (apaga só arquivos ignorados, nunca código
+versionado): `git clean -fdX`.
+
+## Documentação
+A referência é o diagrama elétrico da IAW 4CFR do *Diag volume 13 - Flex 1*
+(Ciclo Engenharia, págs. 186–197). O material tem direitos autorais e
+reprodução proibida, então **não é versionado**: fica só na máquina de
+desenvolvimento, em `docs/` (ignorado pelo git). O código traz apenas os dados
+transcritos (pinagem, curvas, valores de referência), cada um com a página de
+origem.
+
+## Convenções
+- **`main`**: somente `docs/`, os arquivos `.md` e a licença. Sem código.
+- **`dev`**: somente código. Nasceu vazia (branch órfã) e não carrega docs,
+  `.md` nem licença.
+- **Features** (`feat/<nome>`): nascem da `dev` e entram na tabela acima.
+- **Versões**: cada versão estável ganha a branch `release/X.Y.Z` e a tag
+  `vX.Y.Z` no commit `chore(release): X.Y.Z`, com a versão atualizada em
+  `src/iaw4cfr/__init__.py`.
+- **Commits**: [Conventional Commits](https://www.conventionalcommits.org/pt-br/)
+  em inglês, no imperativo (`type(scope): short description`). Tipos: `feat`,
+  `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `chore`. Um único autor
+  (`augustcaio`), sem trailers `Co-Authored-By`.
+
+## Licença
+MIT. Veja [LICENSE](LICENSE).
