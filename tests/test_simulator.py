@@ -1,7 +1,10 @@
 """Scenario-level checks of the engine <-> ECU rig."""
 
+import itertools
+
 import pytest
 
+from iaw4cfr import actuators as act
 from iaw4cfr import ecu
 from iaw4cfr.diagnostics import P0108, P0118, P0513
 from iaw4cfr.ecu import EngineMode as M
@@ -61,9 +64,27 @@ def test_aceleracao_hits_rev_limit_and_ends_off() -> None:
     assert trace[-1].engine.rpm == 0.0
 
 
-def test_aquecimento_fan_acts() -> None:
-    _, trace = play("aquecimento")
-    assert trace[-1].ecu.actuators.fan_low
+def test_aquecimento_thermal_fan_cycles_without_ac() -> None:
+    v, trace = play("aquecimento")
+    assert not v.ac_on and not any(s.ecu.actuators.ac_compressor for s in trace)
+    fan = [s.ecu.actuators.fan_low for s in trace]
+    on = fan.index(True)
+    assert trace[on].ecu.coolant_c >= act.FAN_LOW_ON_C
+    off = fan.index(False, on)
+    assert trace[off].ecu.coolant_c <= act.FAN_LOW_OFF_C
+    assert max(s.engine.coolant_c for s in trace) < act.FAN_HIGH_ON_C
+
+
+def test_warm_idle_fan_holds_coolant_in_hysteresis_band() -> None:
+    v = Vehicle()
+    v.warm()
+    trace = list(run(v, (Phase(0.5), Phase(1.5, starter=True), Phase(400.0))))
+    fan = [s.ecu.actuators.fan_low for s in trace]
+    toggles = sum(a != b for a, b in itertools.pairwise(fan))
+    assert toggles >= 4  # at least two full on/off cycles
+    temps = [s.engine.coolant_c for s in trace[round(60.0 / DT_S) :]]
+    assert min(temps) >= act.FAN_LOW_OFF_C - 1.0
+    assert max(temps) <= act.FAN_LOW_ON_C + 1.0
 
 
 def test_same_seed_same_output() -> None:

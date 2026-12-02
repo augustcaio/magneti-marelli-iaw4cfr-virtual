@@ -3,8 +3,9 @@
 Pure functions plus one frozen state (pump prime timer, fan hysteresis, idle air stepper).
 Takes engine-phase flags instead of ``ecu.EngineMode`` so ``ecu`` can import this module.
 Source: pin functions pp. 188-189 (``iaw4cfr.pinout``), resistances p. 190, wasted-spark
-coil towers "1-4"/"2-3" on the schematic p. 186. Every threshold is ``shortcut:``.
-Electrical drive timing (microsecond injector/coil edges) is not modeled.
+coil towers "1-4"/"2-3" on the schematic p. 186. Thresholds are ``shortcut:`` unless an
+external guide is cited (not verified on the car). Electrical drive timing (microsecond
+injector/coil edges) is not modeled.
 """
 
 from dataclasses import dataclass
@@ -35,17 +36,21 @@ LAMBDA_HEATER_PIN: Final = 1  # p. 188
 FIRING_ORDER: Final = (1, 2, 4, 3)  # shortcut: usual inline-4 order, not in source
 DWELL_MS: Final = 3.0  # shortcut: fixed dwell for a 0.9-1.3 ohm primary; add a battery-V table
 
-# --- Relays and loads (all assumed) ------------------------------------------------------
+# --- Relays and loads --------------------------------------------------------------------
 PUMP_PRIME_S: Final = 2.0  # shortcut: typical key-on prime, not in source
 COLD_START_ETHANOL_FRAC: Final = 0.7  # shortcut: auxiliary gasoline only on high ethanol
-COLD_START_COOLANT_C: Final = 15.0  # shortcut: at or below this counts as cold
-FAN_LOW_ON_C: Final = 98.0  # shortcut: fan thresholds assumed; confirm on real ECU
-FAN_LOW_OFF_C: Final = 94.0
-FAN_HIGH_ON_C: Final = 104.0
-FAN_HIGH_OFF_C: Final = 100.0
-AC_WOT_PCT: Final = 90.0  # shortcut: compressor cut at or above this throttle
+# At or below this counts as cold. guia externo (Ford/Ciclo/telemetria), não verificado no carro
+COLD_START_COOLANT_C: Final = 18.0
+# Fan thresholds: guia externo (Ford/Ciclo/telemetria), não verificado no carro
+FAN_LOW_ON_C: Final = 100.0
+FAN_LOW_OFF_C: Final = 95.0
+FAN_HIGH_ON_C: Final = 105.0
+FAN_HIGH_OFF_C: Final = 101.0
+# Compressor cut at or above this throttle.
+# guia externo (Ford/Ciclo/telemetria), não verificado no carro
+AC_WOT_PCT: Final = 85.0
 # shortcut: no hysteresis on the hot cut; add one if the clutch chatters at the edge.
-AC_CUT_COOLANT_C: Final = 112.0
+AC_CUT_COOLANT_C: Final = 108.0  # guia externo (Ford/Ciclo/telemetria), não verificado no carro
 PURGE_DUTY_PCT: Final = 30.0  # shortcut: fixed duty; real ECUs map it on load and trim
 
 # --- Idle air control stepper (bipolar, 2 coils: 58-65 and 57-64, p. 190) --------------
