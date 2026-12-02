@@ -6,6 +6,28 @@ versionamento [SemVer](https://semver.org/lang/pt-BR/). Commits seguem
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+Aplica o guia de um especialista externo e adiciona a ponte OBD-II.
+Branch `release/0.2.0`, tag `v0.2.0`.
+
+### Added
+- Ponte ELM327 v1.5 virtual por TCP (`iaw4cfr obd`), com modos 01/03/04 e
+  comandos AT de configuração, para RealDash e apps OBD-II; revisada pela
+  segurança (#14).
+- Tensão da bateria e do alternador, lida pela ECU, com os DTCs P0562/P0563 (#12).
+- Controle de marcha lenta pelo corretor: alvo 850 rpm, ou 940 rpm com A/C (#13).
+
+### Changed
+- Calibração de referência do Rocam 1.0 Flex (guia externo, não verificado no
+  carro): corte de giro 6400 rpm, VSS 4050 pulsos/km, termostática 95 °C,
+  ventoinhas 100/95 e 105/101 °C, A/C 85 % e 108 °C, partida a frio 18 °C (#11).
+- A água passa do ponto da termostática e a ventoinha atua; o cenário
+  `aquecimento` mostra o ciclo térmico (#11).
+
+### Fixed
+- A falha simulada vale só na fase em que foi injetada (#10).
+
 ## [0.1.0] - 2026-12-02
 
 Primeira versão: ECU virtual em simulação pura, sem validação em hardware.
